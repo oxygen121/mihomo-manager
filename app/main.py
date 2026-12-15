@@ -868,27 +868,66 @@ from . import release83
 
 from . import auth
 from .security import BodyLimit, envelope_error
+from starlette.datastructures import MutableHeaders
+from starlette.requests import ClientDisconnect
+
+
+class SecurityMiddleware:
+    """Pure ASGI middleware: a disconnected client need not receive a response."""
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope['type'] != 'http':
+            return await self.app(scope, receive, send)
+        disconnected = False
+
+        async def receive_checked():
+            nonlocal disconnected
+            message = await receive()
+            if message['type'] == 'http.disconnect':
+                disconnected = True
+            return message
+
+        request = Request(scope, receive=receive_checked)
+        request.state.auth_session = None
+        path = scope['path']
+
+        async def send_secured(message):
+            if message['type'] == 'http.response.start':
+                headers = MutableHeaders(scope=message)
+                headers['X-Content-Type-Options'] = 'nosniff'
+                headers['X-Frame-Options'] = 'DENY'
+                headers['Referrer-Policy'] = 'no-referrer'
+                headers['Content-Security-Policy'] = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; connect-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
+                if SECURE:
+                    headers['Strict-Transport-Security'] = 'max-age=31536000'
+                if not path.startswith('/static/') and not (path.startswith('/providers/') and message['status'] in (200, 304)):
+                    headers['Cache-Control'] = 'no-store'
+            await send(message)
+
+        rejected = envelope_error(scope)
+        if rejected:
+            return await rejected(scope, receive_checked, send_secured)
+        # Deny by default for all administrative routes, including future endpoints.
+        if path.startswith('/api/') and path not in ('/api/login', '/api/auth/public'):
+            request.state.auth_session = await asyncio.to_thread(auth.resolve, request)
+            if not request.state.auth_session:
+                return await JSONResponse({'detail': 'Authentication required'}, 401)(scope, receive_checked, send_secured)
+            if request.method not in ('GET', 'HEAD') and not auth.csrf_matches(request, request.state.auth_session):
+                return await JSONResponse({'detail': 'Invalid CSRF token'}, 403)(scope, receive_checked, send_secured)
+        session = request.state.auth_session
+        ctx = auth.actor.set((session['username'] + ' @ ' + auth.client_ip(request)) if session else None)
+        try:
+            await self.app(scope, receive_checked, send_secured)
+        except ClientDisconnect:
+            # Request.stream() raises this on an interrupted upload. Only consume
+            # an exception backed by an actual ASGI disconnect event.
+            if not disconnected:
+                raise
+        finally:
+            auth.actor.reset(ctx)
+
+
 app.add_middleware(BodyLimit)
-@app.middleware('http')
-async def security(request:Request,call_next):
-    request.state.auth_session=None
-    rejected=envelope_error(request.scope)
-    if rejected:return rejected
-    if request.scope['path'].startswith('/api/') and request.scope['path'] not in ('/api/login','/api/auth/public'):
-        request.state.auth_session=await asyncio.to_thread(auth.resolve,request)
-    session=request.state.auth_session
-    # Deny by default for all administrative routes, including future endpoints.
-    if request.scope['path'].startswith('/api/') and request.scope['path'] not in ('/api/login','/api/auth/public'):
-        if not session:return JSONResponse({'detail':'Authentication required'},401)
-        if request.method not in ('GET','HEAD') and not auth.csrf_matches(request,session):return JSONResponse({'detail':'Invalid CSRF token'},403)
-    ctx=auth.actor.set((session['username']+' @ '+auth.client_ip(request)) if session else None)
-    try:
-        response=await call_next(request)
-    finally: auth.actor.reset(ctx)
-    response.headers['X-Content-Type-Options']='nosniff'
-    response.headers['X-Frame-Options']='DENY'
-    response.headers['Referrer-Policy']='no-referrer'
-    response.headers['Content-Security-Policy']="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; connect-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
-    if SECURE: response.headers['Strict-Transport-Security']='max-age=31536000'
-    if not request.scope['path'].startswith('/static/') and not (request.scope['path'].startswith('/providers/') and response.status_code in (200,304)):response.headers['Cache-Control']='no-store'
-    return response
+app.add_middleware(SecurityMiddleware)
