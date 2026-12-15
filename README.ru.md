@@ -56,7 +56,7 @@ curl -fsS http://127.0.0.1:8080/healthz
 
 Локальный HTTP предназначен только для изолированного тестирования. Маршрутизаторы не смогут скачать правила по адресу loopback менеджера.
 
-Для production используйте HTTPS, [инструкцию развёртывания](DEPLOYMENT.md) и [пример Nginx](deploy/nginx.conf.example). Образ после успешной сборки тега: `ghcr.io/oxygen121/mihomo-manager:v1.0.1` (доступ зависит от настроек пакета GHCR).
+Для production используйте HTTPS, [инструкцию развёртывания](DEPLOYMENT.md) и [пример Nginx](deploy/nginx.conf.example). Образ после успешной сборки тега: `ghcr.io/oxygen121/mihomo-manager:v1.0.2` (доступ зависит от настроек пакета GHCR).
 
 ### Основные переменные окружения
 
@@ -76,6 +76,8 @@ curl -fsS http://127.0.0.1:8080/healthz
 | SOURCE_HTTPS_PROXY / GITHUB_TOKEN | Необязательные прокси и токен для загрузки источников/каталога |
 | MONITOR_TOKEN | Отдельный токен мониторинга |
 | POLL_INTERVAL | Интервал фонового цикла источников, не интервал REST-опроса устройств |
+| SQLITE_JOURNAL_MODE | AUTO (DELETE на распознанном NFS, WAL на локальном/блочном томе), WAL или DELETE |
+| BACKUP_DIR | Отдельный каталог для завершённых плановых и ручных backup |
 | BACKUP_MAX_MIB | Лимит загрузки и распакованной базы при восстановлении, 1024 МиБ по умолчанию |
 
 Полный пример — [.env.example](.env.example). После изменения окружения пересоздайте контейнер: `docker compose up -d --force-recreate`.
@@ -167,6 +169,7 @@ GZIP не шифрует данные. Для полной защищённой 
 
 ## 7. Документация и ограничения
 
+- [Kubernetes / NFS](KUBERNETES.md) — один Pod, типы хранилищ, probes и миграция.
 - [Production deployment](DEPLOYMENT.md) — развёртывание, Nginx, приёмка.
 - [Миграция](MIGRATION.md) — Windows → Linux, большие backup, CLI.
 - [Безопасность](SECURITY.md) — доверенные сети, JWT, секреты и ограничения.

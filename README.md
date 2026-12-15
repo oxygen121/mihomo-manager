@@ -49,7 +49,7 @@ flowchart TD
     Admin["Administrator"] -->|HTTPS| Manager["Mihomo Manager"]
     IdP["OIDC / Keycloak"] <-->|SSO| Manager
     Sources["GeoSite / GeoIP / HTTPS sources"] -->|Sync| Manager
-    Manager <-->|Rules, revisions, MRS, audit| DB[("SQLite WAL · persistent volume")]
+    Manager <-->|Rules, revisions, MRS, audit| DB[("SQLite · persistent volume")]
     Manager -->|Compile| Compiler["Official Mihomo CLI"]
     A["Mihomo · Router A"] -->|Authenticated provider pull| Manager
     B["Mihomo · Router B"] -->|Authenticated provider pull| Manager
@@ -58,7 +58,7 @@ flowchart TD
     Monitoring["Zabbix / Prometheus"] -->|Read-only token| Manager
 ```
 
-A single Docker container runs the Python/FastAPI backend, a lightweight web UI and the compiler. SQLite stores published binary artifacts as well as configuration. No separate PostgreSQL, Redis or router-side management agent is required. The current web UI is Russian-language.
+A single Docker container runs the Python/FastAPI backend, a lightweight web UI and the compiler. SQLite (AUTO journal mode: WAL on local/block, DELETE on recognized network filesystems) stores published binary artifacts as well as configuration. No separate PostgreSQL, Redis or router-side management agent is required. The current web UI is Russian-language.
 
 ## Quick start
 
@@ -98,7 +98,7 @@ Open [http://127.0.0.1:8080](http://127.0.0.1:8080) and sign in with the local c
 The tagged release workflow publishes the image to GitHub Container Registry:
 
 ```bash
-docker pull ghcr.io/oxygen121/mihomo-manager:v1.0.1
+docker pull ghcr.io/oxygen121/mihomo-manager:v1.0.2
 ```
 
 To use this image instead of a local build, set the service's `image` in `compose.yaml` to the GHCR reference above and start with `docker compose up -d --no-build`. Package access follows GitHub's registry permissions.
@@ -144,6 +144,7 @@ For an encrypted offline export of the database and environment, use the `.mmig`
 | --- | --- |
 | [Russian user guide](README.ru.md) | Configuration, policies, OIDC, monitoring |
 | [Deployment](DEPLOYMENT.md) | Production installation and acceptance checklist |
+| [Kubernetes](KUBERNETES.md) | Single-Pod deployment, storage, probes and NFS migration |
 | [Migration](MIGRATION.md) | Backups, restore and Windows-to-Linux migration |
 | [Security](SECURITY.md) | Hardening and trust model |
 | [Changelog](CHANGELOG.md) | Release history |
@@ -158,10 +159,12 @@ python -m pip check
 python -m unittest discover -s tests -v
 ```
 
-CI also checks Python dependencies with pip-audit, builds the Docker image and runs the test suite inside the image with the real compiler. The HTTP disconnect fix passed all 103 tests inside Docker ([CI run](https://github.com/oxygen121/mihomo-manager/actions/runs/49631565978)). The v1.0.1 versioned container is published by the tagged release workflow after its checks succeed. These checks do not replace a deployment-specific integration test, load test or independent security review.
+CI also checks Python dependencies with pip-audit, builds the Docker image and runs the test suite inside the image with the real compiler. The HTTP disconnect fix passed all 103 tests inside Docker ([CI run](https://github.com/oxygen121/mihomo-manager/actions/runs/49631565978)). The v1.0.2 versioned container is published by the tagged release workflow after its checks succeed. These checks do not replace a deployment-specific integration test, load test or independent security review.
 
 ## Scope and license
 
 Mihomo Manager focuses on rule distribution and observability, rather than proxy switching, automatic failover or replacing the router configuration. It is an independent project, not an official MikroTik or MetaCubeX product.
 
 No project license has been declared in this repository at the time of writing. Consult the repository owner before redistribution or reuse; upstream components retain their own licenses.
+
+For Kubernetes, use a single replica, Recreate strategy and a suitable block PVC for the live database. See [KUBERNETES.md](KUBERNETES.md) for AUTO/DELETE/WAL, separate backup storage and probes.

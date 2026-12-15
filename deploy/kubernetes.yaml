@@ -1,0 +1,136 @@
+# Example only: change namespace, HTTPS origin, image access and StorageClass.
+# Create the mihomo-manager-secrets Secret before deploying (see KUBERNETES.md).
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: mihomo-manager-data
+spec:
+  accessModes: [ReadWriteOnce]
+  # REPLACE with a local/block StorageClass; do not use an NFS default by accident.
+  storageClassName: replace-with-block-storage-class
+  resources:
+    requests:
+      storage: 50Gi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: mihomo-manager
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: mihomo-manager
+  template:
+    metadata:
+      labels:
+        app: mihomo-manager
+    spec:
+      terminationGracePeriodSeconds: 90
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        fsGroupChangePolicy: OnRootMismatch
+      containers:
+        - name: manager
+          image: ghcr.io/oxygen121/mihomo-manager:v1.0.2
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: http
+              containerPort: 8080
+          env:
+            - name: PUBLIC_URL
+              value: https://mihomo.example.com
+            - name: ADMIN_URL
+              value: https://mihomo.example.com
+            - name: COOKIE_SECURE
+              value: "true"
+            - name: OIDC_ALLOW_HTTP
+              value: "false"
+            - name: SQLITE_JOURNAL_MODE
+              value: AUTO
+            - name: BACKUP_MAX_MIB
+              value: "1024"
+            - name: ADMIN_USER
+              value: admin
+            - name: ADMIN_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: mihomo-manager-secrets
+                  key: ADMIN_PASSWORD
+            - name: SECRET_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: mihomo-manager-secrets
+                  key: SECRET_KEY
+            - name: SOURCE_HTTPS_PROXY
+              valueFrom:
+                secretKeyRef:
+                  name: mihomo-manager-secrets
+                  key: SOURCE_HTTPS_PROXY
+                  optional: true
+          resources:
+            requests:
+              cpu: "2"
+              memory: 2Gi
+            limits:
+              cpu: "4"
+              memory: 8Gi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+            seccompProfile:
+              type: RuntimeDefault
+          startupProbe:
+            httpGet:
+              path: /readyz
+              port: http
+            timeoutSeconds: 3
+            periodSeconds: 5
+            failureThreshold: 60
+          livenessProbe:
+            httpGet:
+              path: /livez
+              port: http
+            timeoutSeconds: 3
+            periodSeconds: 15
+            failureThreshold: 4
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: http
+            timeoutSeconds: 3
+            periodSeconds: 10
+            failureThreshold: 3
+          volumeMounts:
+            - name: data
+              mountPath: /data
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: mihomo-manager-data
+        - name: tmp
+          emptyDir:
+            sizeLimit: 256Mi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: mihomo-manager
+spec:
+  selector:
+    app: mihomo-manager
+  ports:
+    - name: http
+      port: 8080
+      targetPort: http
+  type: ClusterIP

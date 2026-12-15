@@ -1,3 +1,9 @@
+# Проверка Mihomo Manager v1.0.2
+
+Добавлены пять регрессионных тестов: выбор журнала, mountinfo, чтение сессии при открытой транзакции записи WAL, readiness/liveness и отдельный каталог backup с восстановлением. Результат актуального CI см. в [GitHub Actions](https://github.com/oxygen121/mihomo-manager/actions/workflows/security.yml). Настоящий NFS, Kubernetes, нагрузка и долгие операции публикации не испытаны в целевом окружении. Изменения не гарантируют устранение зависаний неисправного сетевого хранилища.
+
+---
+
 # Проверка Mihomo Manager v1.0.1
 
 ## HTTP / ASGI hotfix
