@@ -1,486 +1,167 @@
-# Mihomo Manager v1.0.0 — релиз
+# Mihomo Manager
 
-## v1.0.0 — перенос и резервное копирование
+**Centralized rule management, policy distribution and monitoring for Mihomo-powered routers.**
 
-- Потоковое скачивание текущих, плановых и страховочных резервных копий SQLite в `.db` и `.db.gz`; временный снимок на постоянном диске, а не в `/tmp` или RAM.
-- Восстановление обоих форматов, лимит `BACKUP_MAX_MIB` (1024 МиБ, диапазон 16–16384), проверка распакованного размера и SHA-256 всех опубликованных артефактов, включая MRS.
-- Статистика места: SQLite/WAL, MRS, все артефакты, ревизии, backup и свободное место.
-- Офлайн перенос `.env` и согласованной SQLite-копии в одном зашифрованном `.mmig` архиве.
-- Схема SQLite, токены и маршрутизация сохранены. Формат `.db` из 0.9.7 совместим.
+[![CI](https://github.com/oxygen121/mihomo-manager/actions/workflows/security.yml/badge.svg?branch=main)](https://github.com/oxygen121/mihomo-manager/actions/workflows/security.yml)
+[![Release](https://img.shields.io/github/v/release/oxygen121/mihomo-manager)](https://github.com/oxygen121/mihomo-manager/releases)
+![Python 3.12](https://img.shields.io/badge/Python-3.12-3776AB)
+![Docker Compose](https://img.shields.io/badge/Docker-Compose-2496ED)
+![SQLite](https://img.shields.io/badge/Database-SQLite%20WAL-003B57)
 
-**Документация:** [MIGRATION.md](MIGRATION.md), [DEPLOYMENT.md](DEPLOYMENT.md), [SECURITY.md](SECURITY.md), [TEST-REPORT.md](TEST-REPORT.md). Для обновления сохраните `.env` и backup, затем `docker compose up -d --build --force-recreate`. Не удаляйте volume. Перед production необходимы проверки в целевой среде, перечисленные в отчёте.
+English · [Русская документация](README.ru.md) · [Releases](https://github.com/oxygen121/mihomo-manager/releases) · [Changelog](CHANGELOG.md)
 
+## Overview
 
-## v0.9.7 — назначения FQDN и оптимизация публикаций
+Mihomo Manager is a self-hosted control plane for administrators managing multiple [Mihomo](https://github.com/MetaCubeX/mihomo) instances, including Mihomo containers on MikroTik RouterOS. Instead of editing domain lists and routing rules on every router, maintain a shared inventory, assign policies centrally and publish versioned rule providers tailored to each device.
 
-### Обновление
+The manager is not a proxy, VPN server or traffic gateway. Mihomo continues to handle traffic locally on each router. The manager distributes rule sets and optionally communicates with Mihomo's management API for monitoring and provider refreshes.
 
-Создайте backup SQLite и отдельно сохраните `.env` и `SECRET_KEY`. Распакуйте архив поверх проекта, выполните `docker compose up -d --build --force-recreate` и обновите браузер (Ctrl+F5). Не удаляйте Docker volume. Имена и URL провайдеров, существующие токены и OIDC-настройки не меняются. Публиковать правила только ради обновления версии не требуется. Формат БД не изменён. При откате версии используйте backup, созданный до обновления: старые интерфейсы не поддерживают новое назначение `NONE`.
+## Features
 
-### Правила FQDN
+| Area | Capabilities |
+| --- | --- |
+| Rule management | FQDN rules, bulk imports, GeoSite/GeoIP catalog, external HTTPS sources, exclusions and scheduled synchronization |
+| Policy matrix | Global, group and device-level assignments; inheritance, custom policies, per-device proxy targets and bulk editing |
+| Rule providers | YAML, TEXT and binary MRS; official Mihomo compiler, per-device Bearer tokens, SHA-256 and HTTP ETag |
+| Release management | Drafts, revision diffs, conflict diagnostics, atomic server-side publication, canary rollout, promotion and rollback |
+| Monitoring | Device health, API status, provider metadata, traffic, connections, latency, Zashboard links, Prometheus and Zabbix |
+| Administration | Local emergency administrator, optional OIDC/Keycloak SSO, group-based admission, user profile, session management and audit log |
+| Data protection | Consistent SQLite backups, GZIP streaming, restore validation, encrypted offline migration and storage statistics |
 
-Одна строка интерфейса соответствует паре (тип правила, нормализованный домен). Все существующие записи разных областей автоматически отображаются как одна логическая запись; физические строки SQLite и их ID сохраняются для совместимости с предыдущими ревизиями, аудитом и backup. Существующие назначения не изменяются. Через кнопку «Назначения» можно одновременно редактировать домен, тип, глобальную политику, политики групп и устройств и комментарии к отдельным назначениям.
+### One rule, different policies
 
-Пример: `youtube.com` / DOMAIN-SUFFIX — глобально PROXY, для устройства A BYEDPI, для устройства B CLOUDFLARE. Порядок выбора для одной пары тип/домен: устройство → группа → глобально. «Наследовать / нет назначения» удаляет явное назначение соответствующей области. «Не применять» (NONE) отменяет **только данное FQDN-правило** для области: не блокирует другие совпадающие правила, включая GeoSite/GeoIP. При удалении всех назначений логическая запись исчезает. Совпадающие домены с различными типами правил остаются отдельными записями. Порядок между разными правилами и политиками остаётся прежним. Изменения черновика вступают в силу только после публикации.
+For example, maintain a single `DOMAIN-SUFFIX` rule for `example.com` and assign it differently across routers:
 
-### Матрица политик
+| Scope | Policy |
+| --- | --- |
+| All devices | PROXY |
+| Branch group | DIRECT |
+| Router A | BYEDPI |
+| Router B | Inherit |
+| Router C | Do not apply (NONE) |
 
-Три вкладки (Все правила, Источники GeoSite/GeoIP, Правила FQDN), поиск, цветные политики и уровни наследования. Нажмите ячейку для индивидуального назначения; выберите флажками несколько ячеек и примените одну политику к ним. Один пакет может содержать как FQDN, так и внешние источники. Все операции проверяют актуальность черновика и выполняются транзакционно. Пагинация: 50 строк матрицы и 100 строк FQDN; фильтрация и смена страницы матрицы сбрасывают выделение. Копирование итоговых назначений между устройствами поддерживает выбор всех правил, только FQDN или только источников. Для источников, базовое назначение которых привязано к целевому устройству, по-прежнему действуют прежние ограничения при попытке отмены базового назначения: сначала измените источник.
+For the same rule type and domain, the priority is **device → group → global**. NONE suppresses that assignment, not other matching rules or sources. Policy targets and priority can be customized; a target must already exist in the device's Mihomo configuration.
 
-### Оптимизация
+## Architecture
 
-- Снимок правил формируется с индексированием FQDN по области в памяти; каждый внешний набор декодируется один раз, а не для каждого маршрутизатора. Схема SQLite остаётся прежней.
-- Между публикациями повторно используются проверенные результаты компиляции идентичных MRS-наборов с учётом типа набора и версии файла компилятора. Кеш процесса ограничен 64 записями и 32 МиБ бинарных данных; после перезапуска сбрасывается. В опубликованной ревизии артефакты по-прежнему сохраняются в SQLite.
-- Защищённая раздача провайдеров поддерживает ETag и If-None-Match / HTTP 304. При совпадающем ETag не читается BLOB артефакта и не передаётся тело ответа. Проверка Bearer-токена обязательна и для 304. Cache-Control: private, no-cache; Vary: Authorization. Если клиент не отправляет ETag, действует обычная выдача 200. Поддержку условных запросов конкретной версией Mihomo нужно проверить. Совпавший ETag подтверждает только заявленную клиентом кешированную копию, а не фактическое применение правил.
-- Фоновая синхронизация источников выполняется максимум в три потока; один и тот же источник не синхронизируется одновременно ручной и фоновой операциями. Ошибка цикла логируется и не прекращает плановые повторные попытки. Ошибки загрузки сохраняют рабочую базу, как ранее.
-
-Не добавлены RBAC, уведомления, управление прокси, Auto Failover и история качества. Зависимости и ограничения безопасности v0.9.6 сохранены. См. TEST-REPORT.md: нагрузочные испытания, сборка Docker, реальный MRS и интеграционные проверки в целевой среде остаются необходимыми.
-
-## v0.9.6 — безопасность
-
-Усилены сетевые ограничения, проверка административных API, CSRF, лимиты HTTP, валидация backup, JWT и YAML. Подробности и инструкции: [SECURITY.md](SECURITY.md). DNS-имена API теперь необходимо перечислять в `MANAGEMENT_ALLOWED_HOSTS` при пустом `MANAGEMENT_CIDRS`. Для пользовательских проверок сервисов используйте `PROBE_ALLOWED_HOSTS`. Лабораторный OIDC HTTP сохранён. При первом обновлении аварийный администратор должен войти заново. Перед обновлением сохраните SQLite и `.env`. Обновлены версии зависимостей; Docker и установка нового набора версий требуют проверки.
-
-## v0.9.5 — OIDC и финальные улучшения интерфейса
-
-Перед обновлением сохраните SQLite backup и `.env`. Распакуйте архив поверх проекта, затем выполните `docker compose up -d --build --force-recreate`. Существующие URL провайдеров, токены и ревизии не меняются. Новая схема SQLite не требуется.
-
-### Независимые адреса
-
-`PUBLIC_URL` используется для раздачи правил, `ADMIN_URL` — для callback OIDC и возврата после выхода. Если `ADMIN_URL` пуст, сохраняется прежнее поведение (используется `PUBLIC_URL`). Например:
-
-```dotenv
-PUBLIC_URL=http://172.31.255.50:8080
-ADMIN_URL=https://mihomo.example.com
-COOKIE_SECURE=true
-OIDC_ALLOW_HTTP=false
+```mermaid
+flowchart TD
+    Admin["Administrator"] -->|HTTPS| Manager["Mihomo Manager"]
+    IdP["OIDC / Keycloak"] <-->|SSO| Manager
+    Sources["GeoSite / GeoIP / HTTPS sources"] -->|Sync| Manager
+    Manager <-->|Rules, revisions, MRS, audit| DB[("SQLite WAL · persistent volume")]
+    Manager -->|Compile| Compiler["Official Mihomo CLI"]
+    A["Mihomo · Router A"] -->|Authenticated provider pull| Manager
+    B["Mihomo · Router B"] -->|Authenticated provider pull| Manager
+    Manager <-->|Optional management API / traffic| A
+    Manager <-->|Optional management API / traffic| B
+    Monitoring["Zabbix / Prometheus"] -->|Read-only token| Manager
 ```
 
-В Keycloak укажите точный Valid redirect URI `https://mihomo.example.com/auth/oidc/callback` и Valid post logout redirect URI `https://mihomo.example.com/`. В браузере открывайте именно ADMIN_URL. ADMIN_URL сам по себе не ограничивает доступ к админке по другим адресам: настройте reverse proxy и firewall. При изменении адреса админки или транспортных настроек существующие SSO-сессии отзываются. В изолированной лаборатории прежние HTTP-настройки остаются рабочими.
+A single Docker container runs the Python/FastAPI backend, a lightweight web UI and the compiler. SQLite stores published binary artifacts as well as configuration. No separate PostgreSQL, Redis or router-side management agent is required. The current web UI is Russian-language.
 
-### Профиль, подпись, выход
+## Quick start
 
-ФИО по умолчанию берётся из `name`, затем составляется из `family_name` и `given_name`, затем используются `preferred_username` и `sub`. В настройках аутентификации можно выбрать явный порядок имени и фамилии. Имя и фото обновляются при входе. Добавлены RSA-PSS (PS256/384/512) и EdDSA (Ed25519/Ed448); проверяются тип ключа, подпись, разрешённый алгоритм и объявленные IdP алгоритмы (при наличии), nonce, issuer, audience и группа. Симметричные алгоритмы и `none` запрещены. Диагностика показывает только наличие claims и алгоритм, не токены.
-
-Выход через IdP включён по умолчанию и настраивается в разделе «Аутентификация». Локальная сессия отзывается независимо от доступности IdP. Если discovery содержит допустимый `end_session_endpoint` того же origin, браузер переходит на него с `client_id` и `post_logout_redirect_uri`. ID token не сохраняется и не передаётся при выходе; Keycloak может показать подтверждение, а IdP, требующий `id_token_hint`, может не поддержать такой выход. Это RP-initiated logout, а не back-channel logout или гарантированный отзыв всех сессий других приложений. При отсутствии endpoint или ошибке discovery выполняется локальный выход.
-
-### Источники и интерфейс
-
-Поиск по источникам, сортировка, выбор нескольких строк или всех найденных записей, последовательная синхронизация с индикацией прогресса и итогом ошибок. Сама операция не публикует правила; ранее настроенная автоматическая публикация продолжает действовать независимо. Фильтры источников и FQDN и сортировка источников сохраняются в браузере. Обновлены отступы, сетка карточек и формы для Full HD; ошибки SSO отображаются на отдельной странице входа, диагностические ответы API сохраняются.
-
-### Проверка
-
-77 автоматических тестов успешно, 1 пропущен (реальный MRS). Docker и живой Keycloak не проверены. Браузерная проверка localhost заблокирована политикой среды.
-
-Ниже — исторические инструкции предыдущих версий. При противоречии используйте настройки текущей версии.
-
-## v0.9.4 — профиль и экран входа
-
-Обновите проект поверх v0.9.3 после резервного копирования SQLite и `.env`, выполните `docker compose up -d --build --force-recreate` и обновите страницу браузера. Настройки OIDC, токены маршрутизаторов и ревизии сохраняются. Новая таблица `auth_profiles` создаётся автоматически; резервные копии прежних версий остаются совместимыми.
-
-Для аватара в Keycloak передайте атрибут пользователя через mapper **User Attribute**, Token Claim Name `picture`, Claim JSON Type `String`, **Add to ID token = ON**. Значение — доступный браузеру HTTPS URL изображения либо `data:image/png;base64,...` (также JPEG, WebP, GIF; максимум 256 КиБ декодированного изображения). Если mapper уже существует, достаточно включить его в ID token. После изменения выйдите и снова войдите через SSO. Фотография обновляется при каждом новом OIDC-входе; при отсутствии, недопустимом формате или ошибке загрузки отображаются инициалы. URL загружается браузером без Referer, а не сервером менеджера, без передачи OIDC-токена; ресурс должен быть доступен браузеру. HTTP URL фотографий не принимаются даже в лабораторном режиме; проверка TLS и подписи OIDC не изменена. CSP разрешает HTTPS-изображения.
-
-Экран авторизации занимает всю ширину окна, без боковой навигации и административного заголовка до успешной проверки сессии. Добавлены отдельная кнопка SSO, показ/скрытие пароля, сообщения об ошибке внутри формы и профиль с аватаром, ФИО и источником входа. Локальный аварийный вход сохранён.
-
-
-## Обновление с v0.8.3
-
-1. Скачайте резервную копию SQLite и сохраните `.env` отдельно (особенно `SECRET_KEY`).
-2. Распакуйте архив поверх существующего каталога проекта и выполните `docker compose up -d --build`.
-3. Проверьте `/healthz`, список устройств, активную ревизию, назначения и выдачу провайдеров. Перезагрузите страницу браузера.
-
-Миграция автоматически меняет ID `BYDPI` на `BYEDPI` в правилах, источниках, назначениях, каталоге, сохранённых ревизиях, артефактах и квитанциях выдачи. Имена `central-bydpi`, `central-ip-bydpi`, прежние URL, токены и цель `byedpi` сохраняются. Новая ревизия только из-за миграции не требуется. Если ранее была отдельно создана пользовательская политика с ID `BYEDPI`, миграция останавливается, не объединяя её со встроенной политикой. В таком случае сначала устраните конфликт на старой версии, включая сохранённые ревизии, после резервного копирования.
-
-Удалены разделы «Управление прокси» и «История качества», их API, переключения и Auto Failover. Настройки Failover и история переключений очищаются при миграции. Сохранены текущие показатели доступности и задержки, ручные проверки, обзор, мониторинг трафика, Zashboard и текущие соединения. Для проверки отдельного прокси хранится только последнее измерение, а устаревшие замеры удаляются. Старые таблицы остаются для совместимости со схемой backup. При восстановлении старой копии также применяется миграция.
-
-Боковое меню получило большую ширину на десктопе, перенос длинных названий внутри кнопок и отдельные иконки разделов. Уведомления не добавлены. Docker-сборка, фактическое отображение в браузере и реальный Mihomo не проверены в среде разработки. Автоматические тесты: 62 успешно, 1 пропущен (реальный MRS).
-
-Ниже — исторические инструкции и описания предыдущих версий; разделы управления прокси, Failover и истории качества, а также прежний ID BYDPI не относятся к v0.8.4.
-
----
-
-## v0.8.1 — безопасные публикации, Canary и резервные копии
-
-- Новый раздел «Публикации и backup». Автопубликация выключена по умолчанию. При включении — одна попытка в заданный час UTC ежедневно; только если изменения черновика ограничены содержимым и хешами ранее опубликованных источников. Ручные изменения правил, назначений, топологии и политик блокируют автопубликацию. Ошибки источников также блокируют её. Расписание не догоняет пропущенные дни.
-- Canary: фиксируется кандидат и выдаётся только выбранному подмножеству маршрутизаторов; остальные получают прежнюю ревизию. Обычная публикация и изменения конфигурации устройств блокируются на время rollout. Требуется неизменная топология, порядок политик и структура провайдеров. Продвижение после периода наблюдения и свежих наблюдений API/выдачи файлов. Автопродвижение по умолчанию выключено. Если rollout не завершён через пять минут после периода наблюдения, выдача возвращается к базовой ревизии и автопубликация отключается. Черновик сохраняется. Обновление кеша Mihomo происходит при очередном запросе или ручном refresh; мгновенный откат фактически загруженных правил не гарантирован. Совпадение хеша выдачи и количества записей в API — косвенная проверка, не доказательство применения или доступности приложений.
-- Защита источников: пустые наборы отклоняются; по умолчанию падение количества записей более 30% или рост более 50% отклоняются с сохранением кеша. Пороги настраиваются, проверку размера можно отключить для ожидаемого изменения. Ошибка отображается в существующем индикаторе источника.
-- Ручная проверка пользовательского HTTPS URL через выбранную цель Mihomo. Не сохраняет профили и не проверяет работоспособность всего приложения.
-- Dashboard отображает дополнительные пользовательские цели. Существующие локальные SVG-графики и флаги сохранены.
-- Ручные и ежедневные автоматические резервные копии SQLite (backup API, quick_check), каталог `/data/backups`, хранение 1–30 копий, по умолчанию 7. Автоматический backup выключен по умолчанию. Скачивание через интерфейс. Не заменяет внешнее резервное копирование; .env и SECRET_KEY сохранять отдельно.
-- Уведомления не добавлены. Zabbix/Prometheus сохранены. ECharts, история качества в виде новых графиков, сохранённые профили тестирования, удаление/отключение политик, копирование назначений и расширенная очистка ревизий не включены.
-- Обновление: сохранить SQLite и .env, распаковать поверх существующего каталога, `docker compose up -d --build`. Новые таблицы создаются автоматически. Для этого обновления не требуется изменение YAML устройств или токенов. Проверено 57 тестов (56 успешно, 1 пропущен — реальный MRS), синтаксис JS. Docker, действующий Mihomo и браузер не проверены. Перед включением автоматизации испытать на тестовом устройстве.
-
-## v0.8.0 — пользовательские политики и матрица назначений
-
-- Раздел «Политики маршрутизации»: создание политик со стабильным ID, названием, цветом, уникальным приоритетом и целью по умолчанию. До 32 политик. Для новых политик поддерживаются индивидуальные цели устройств; для встроенных PROXY/BYDPI/CLOUDFLARE цели по-прежнему настраиваются в карточке маршрутизатора. DIRECT и REJECT не перенаправляются.
-- Приоритет: меньшее число выполняется раньше внутри доменных и IP-наборов; доменные RULE-SET предшествуют IP-наборам. Имена существующих провайдеров сохранены. Новые политики включаются в опубликованные снимки, генерацию YAML, lookup и откат.
-- Матрица: редактирование отдельной ячейки, выбор флажками нескольких ячеек и атомарное массовое назначение; защита от устаревшего черновика. Для базового индивидуального назначения изменение области выполняется через редактор источника.
-- Перед обновлением сохраните резервную копию SQLite и .env. Распакуйте архив поверх проекта, выполните `docker compose up -d --build`. Миграция автоматическая. При добавлении политики, изменении приоритета или целевой группы опубликуйте изменения, получите новый YAML и обновите управляемые rule-providers и rules на затронутых устройствах; проверьте конфигурацию Mihomo перед применением. Обычная смена назначения между уже настроенными политиками не требует изменения YAML.
-- Ограничения: удаление/отключение политик, drag-and-drop, автоматические публикации, Canary, индивидуальные активные ревизии, проверки аномалий, профили доступности сервисов, ECharts, уведомления и автоматические backup не включены. Мониторинг целей на Dashboard остаётся ориентирован на прежние три настроенные цели. Реальная Docker-сборка, Mihomo и браузер не проверены.
-- Проверка: 52 теста запущено, 51 пройден, 1 пропущен (реальный компилятор MRS).
-
-## v0.7.5 — отдельные прокси как цели маршрутизации
-
-- REST-опрос `/proxies` различает отдельные прокси (например, SOCKS5 byedpi) и группы. Обзор и диагностика показывают тип, состояние и задержку; отсутствие данных отличается от отсутствия цели.
-- В настройках зарегистрированных устройств доступны подсказки имён из последнего опроса, с возможностью ручного ввода. При недоступном API имена сохраняются.
-- Ручные проверки доступны для отдельных прокси, а настроенные отдельные цели проверяются фоновым циклом примерно раз в минуту (за исключением встроенных DIRECT/REJECT и устройств в обслуживании или с отключённым мониторингом). Проверка HTTP через Mihomo к generate_204 не гарантирует доступность конкретного сайта.
-- Результаты используют существующую историю proxy_samples (7 дней); матрица показывает статистику за 24 часа. Переключение и Failover остаются только для групп Selector. Новых миграций, повторной публикации и обновления config.yaml не требуется.
-- Проверено 44 автоматических теста, один тест реального MRS пропущен. Реальный Mihomo, Docker и браузер не проверены.
-
-## v0.7.4 — мини-графики и флаги
-
-- Шесть карточек мониторинга показывают реальные агрегированные замеры за последний час; история записывается после REST-цикла и хранится 24 часа. После обновления история начинается с первого опроса, без искусственных данных. Текущие показатели обновляются как прежде.
-- Локальные SVG-флаги для 20 распространённых стран в начале имени прокси; для остальных код страны. Исходные имена узлов не изменяются. Внешние CDN не используются.
-- Новая таблица SQLite создаётся автоматически, публикация правил не требуется.
-
-## v0.7.3 — назначения источников и матрица политик
-
-- Одна запись источника поддерживает базовое назначение и дополнительные назначения по группам и устройствам; загруженное содержимое используется совместно.
-- Приоритет назначения одного источника: устройство > группа > глобальное. «Не применять» отключает источник для соответствующей области; «Наследовать» удаляет переопределение.
-- В разделе «Источники правил» нажмите «Назначения», настройте несколько областей в одном окне и сохраните. Матрица политик показывает эффективные назначения. После сохранения опубликуйте изменения.
-- Миграция добавляет поле assignments с пустым списком, не изменяя существующие назначения. Старые снимки читаются с пустым списком; откат восстанавливает назначения. Существующие дубли источников не объединяются автоматически.
-- Цветные индикаторы источников: готов, не загружен, ошибка загрузки, ошибка с сохранённым кешем.
-- Существующие пять политик и имена провайдеров сохранены. Произвольные политики и их порядок пока не реализованы. Для маршрутизаторов, уже настроенных на соответствующие провайдеры v0.7.2, обновление YAML не требуется.
-
-## v0.7.2 — настраиваемые целевые группы
-
-- Исправлено имя группы по умолчанию: `byedpi` вместо `bydpi`. Внутренний идентификатор `BYDPI`, имена `central-bydpi` и URL файлов сохранены для совместимости.
-- В форме редактирования каждого маршрутизатора доступны три независимых поля целевых групп: PROXY, byedpi и CloudFlare. Регистр важен; группы должны существовать в Mihomo. Изменения проверяются на недопустимые разделители и сохраняются в SQLite. Обзор и диагностика используют индивидуальные имена.
-- Миграция добавляет поля с корректными значениями по умолчанию. Старые токены и назначения правил сохраняются. Старые снимки нормализуются с новыми значениями по умолчанию. Откат через смену топологии (включая изменённые имена групп) по-прежнему ограничен.
-- После изменения имени опубликуйте изменения при наличии черновика, затем обновите соответствующие RULE-SET в config.yaml каждого затронутого Mihomo. Только изменение имени не требует смены URL, токена или имени rule-provider. Конфиг генерируется из текущих настроек устройства; менеджер не записывает его на маршрутизатор автоматически.
-- Количество политик и порядок их применения не изменены; создание произвольных новых политик не входит в этот релиз.
-
-## v0.7.1 — дополнительные политики и интерфейс
-
-- Политики `BYDPI` и `CLOUDFLARE` (в UI `bydpi` и `CloudFlare`) для ручных FQDN, импорта, GeoSite/GeoIP и внешних источников. Целевые имена групп в Mihomo фиксированы и чувствительны к регистру: `bydpi`, `CloudFlare`. `PROXY` по-прежнему использует индивидуальное поле proxy_target (например `GEO_block`). Существующие записи не переназначаются.
-- Порядок внутри доменных и отдельно IP-наборов: REJECT → DIRECT → BYDPI → CLOUDFLARE → PROXY. Доменные правила в сгенерированном блоке предшествуют IP-правилам. Приоритет локальных правил зависит от расположения блока в config.yaml. Произвольный порядок политик пока не поддерживается.
-- Для MRS — десять постоянных rule-providers (пять доменных и пять IP). Для YAML/TEXT — пять доменных и IP-провайдеры с непустыми опубликованными наборами. При смене политики ручного правила или источника требуется публикация; при неизменном снимке новая ревизия не создаётся.
-- Обновление с 0.7.0: сохраните backup SQLite и .env, распакуйте релиз, выполните `docker compose up -d --build`. Менеджер продолжит выдавать старую опубликованную ревизию и прежние токены. Черновик будет отличаться из-за новых провайдеров. Опубликуйте его, затем один раз замените только управляемые central-* rule-providers и соответствующие RULE-SET в config.yaml на каждом маршрутизаторе. Проверьте наличие обеих групп с точным регистром и валидность полного конфига перед перечитыванием. Не оставляйте дубликаты. Для MRS дальнейшая смена политик не требует изменения config.yaml. Для YAML/TEXT при появлении нового IP-набора может понадобиться добавить провайдер; при удалении последнего IP-набора — убрать его, чтобы исключить старый кеш. Не публикуйте новые назначения до готовности клиентов: при переходе между провайдерами они могут обновиться в разное время.
-- На обзоре отображаются выбранные узлы всех трёх групп. В деталях устройства предупреждение о группе, не найденной в полученном списке API; это не блокирующая проверка конфигурации.
-- Обновлённая тёмная тема, цветовые метки политик, компактная сетка KPI, графики 2×3 на широких экранах и один столбец на узких, оси времени и значений, разные цвета метрик, последний замер, среднее, максимум, подсказки по точкам (для длинных рядов выборочные). Цветовая матрица задержек: ≤100, 101–250, >250 мс или ошибка. Эти пороги являются визуальными ориентирами, не SLA. Графики используют локальный SVG без CDN; отсутствующие значения не заменяются нулями. Интервалы без записей между соседними точками могут соединяться линией. Средние на графиках рассчитаны по доступным точкам выбранного ряда.
-- 38 тестов Python успешно, 1 пропущен (реальный Mihomo); проверен синтаксис JS. Проверки MRS использовали mock-компилятор. Реальная сборка Docker, интеграция с маршрутизаторами и визуальная проверка браузера не подтверждены. Старые ограничения MRS placeholders и сопоставления состояния провайдеров сохраняются.
-
-# Mihomo Manager 0.6.0
-
-Лёгкая панель централизованного управления FQDN для Mihomo на MikroTik. Один контейнер, SQLite WAL, без Redis, PostgreSQL, Node.js в runtime или агентов. Интерфейс на русском. Поддержка pull через HTTPS и принудительного обновления через API. Версия для пилотной эксплуатации.
-
-## Установка на AlmaLinux / Docker Compose
-
-Распакуйте архив, перейдите в каталог проекта. Docker Engine и Compose plugin должны быть установлены заранее.
+Requirements: Docker Engine with Docker Compose v2, Git, and a persistent local filesystem. For production, prepare a trusted HTTPS reverse proxy and management-network access.
 
 ```bash
+git clone https://github.com/oxygen121/mihomo-manager.git
+cd mihomo-manager
 cp .env.example .env
 chmod 600 .env
 openssl rand -hex 32
 openssl rand -hex 24
-vi .env
 ```
 
-Вставьте первую случайную строку в `SECRET_KEY`, вторую в `ADMIN_PASSWORD`; укажите реальный `PUBLIC_URL` (внешний для маршрутизаторов origin, без пути). `SECRET_KEY` храните в резервной копии отдельно от базы: он используется для шифрования API secrets и вычисления токенов устройств. Смена ключа аннулирует cookies и токены и делает старые API secrets нечитаемыми. Не публикуйте `.env`.
+Edit `.env`: use the first random value for `SECRET_KEY`, the second for `ADMIN_PASSWORD`. Never use the example placeholders.
+
+For an isolated, local-only evaluation:
+
+```dotenv
+PUBLIC_URL=http://127.0.0.1:8080
+ADMIN_URL=
+BIND_ADDRESS=127.0.0.1
+COOKIE_SECURE=false
+OIDC_ALLOW_HTTP=false
+```
 
 ```bash
 docker compose up -d --build
 docker compose ps
-docker compose logs -f manager
-curl http://127.0.0.1:8080/healthz
+curl -fsS http://127.0.0.1:8080/healthz
 ```
 
-По умолчанию порт 8080 доступен только на loopback Docker-хоста. Для постоянной работы используйте HTTPS reverse proxy. Пример Nginx (сертификаты должны быть выпущены заранее):
+Open [http://127.0.0.1:8080](http://127.0.0.1:8080) and sign in with the local credentials in `.env`. This loopback example is for evaluation only: remote routers cannot fetch providers from it. Follow the [production deployment guide](DEPLOYMENT.md) before connecting real devices.
 
-```nginx
-server {
-    listen 443 ssl;
-    server_name mihomo.example.com;
-    ssl_certificate /etc/letsencrypt/live/mihomo.example.com/fullchain.pem;
-    ssl_certificate_key /etc/letsencrypt/live/mihomo.example.com/privkey.pem;
-    client_max_body_size 2m;
-    location / {
-        proxy_pass http://127.0.0.1:8080;
-        proxy_set_header Host $host;
-        proxy_set_header X-Forwarded-Proto https;
-        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
-        proxy_read_timeout 180s;
-    }
-}
-```
+### Container image
 
-Если reverse proxy расположен на другой ВМ, задайте `BIND_ADDRESS` как адрес management-интерфейса и ограничьте порт 8080 firewall. Для временного локального теста HTTP задайте `PUBLIC_URL=http://<адрес>:8080`, `COOKIE_SECURE=false`, `BIND_ADDRESS=<адрес>`; не используйте HTTP через недоверенную сеть. На внешнем прокси ограничьте административные пути (`/`, `/static/`, `/api/`) доверенными IP/VPN, а `/providers/` оставьте доступным для маршрутизаторов. Настройте rate limiting для `/api/login` и используйте TLS. Встроенный login delay не является полноценной защитой от перебора.
-
-## Обновление с 0.1.0 / 0.2.0 до 0.3.0
-
-Скачайте резервную копию SQLite в разделе «Ревизии и аудит», сохраните исходный `.env`. Распакуйте новый архив **поверх существующего каталога проекта**, сохраняя имя Compose-проекта и существующий named volume `data`. Например, для установки в `/opt/mihomo-manager`:
+The tagged release workflow publishes the image to GitHub Container Registry:
 
 ```bash
-unzip -o /tmp/mihomo-manager-v0.3.0.zip -d /opt/
-cd /opt/mihomo-manager
-docker compose up -d --build
-docker compose ps
-curl http://127.0.0.1:8080/healthz
+docker pull ghcr.io/oxygen121/mihomo-manager:v1.0.0
 ```
 
-Не копируйте `.env.example` поверх существующего `.env`, не меняйте `SECRET_KEY` и не выполняйте `docker compose down -v`. Архив не содержит `.env` или базы данных. SQLite автоматически добавляет поле формата и таблицу артефактов. Все существующие устройства остаются в YAML; старые опубликованные YAML доступны без повторной публикации. Повторная настройка Mihomo нужна только при смене формата. Если проект ранее запускался с `-p`/`COMPOSE_PROJECT_NAME`, сохраните то же имя. Используйте свой фактический путь и адрес healthcheck. После обновления браузер запросит версионированные CSS и JS автоматически; при необходимости выполните Ctrl+F5.
+To use this image instead of a local build, set the service's `image` in `compose.yaml` to the GHCR reference above and start with `docker compose up -d --no-build`. Package access follows GitHub's registry permissions.
 
-### Изменения интерфейса
+## Connect a router
 
-- Боковая панель на всю высоту viewport, закреплена при прокрутке; мобильная навигация раскрывается кнопкой «Меню».
-- Адаптивная сетка метрик, ограничение ширины основной области, горизонтальная прокрутка внутри таблиц, а не всей страницы.
-- Читаемые статусы API и даты UTC, компактные действия, улучшенные отступы и модальные окна, видимый клавиатурный фокус, навигационные иконки.
-- Токены и прежние YAML endpoints сохранены. Автоматический выбор proxy-группы пока не добавлен.
+1. Configure a reachable HTTPS `PUBLIC_URL` and register a device in the manager. Select its provider format and existing Mihomo policy targets.
+2. Add an FQDN or synchronize an external source, assign policies and review the draft.
+3. Publish the rules and open the device's generated YAML configuration fragment (Конфиг).
+4. Merge the generated `rule-providers` and `RULE-SET` entries into the existing Mihomo configuration, preserving local rules and placing the central entries before the final `MATCH` where appropriate.
+5. Validate and reload the Mihomo configuration. Subsequent provider updates are pulled at the configured interval (60 seconds in generated fragments).
+6. Optionally configure a protected Mihomo API endpoint for monitoring and manual refresh.
 
-## MRS / TEXT (0.3.0)
+Do not replace an entire working router configuration with the generated fragment. Keep provider caches on persistent storage on the router.
 
-- В Dockerfile копируется официальный компилятор из `metacubex/mihomo:v1.19.33`. Он используется только для конвертации, отдельный прокси не запускается. При сборке выполняется реальная конвертация пустого и непустого набора и обратное чтение с проверкой содержания. Если сборка не проходит, старый контейнер не заменяйте. Для другого проверенного образа можно использовать build arg `MIHOMO_IMAGE`.
-- В меню «Маршрутизаторы → Изменить» задаётся YAML (classical), TEXT (domain) или MRS (domain). По умолчанию YAML. Выбор сохраняется в черновике устройства. Нажмите «Опубликовать» до замены config.yaml на MikroTik. Кнопка «Файлы» показывает опубликованные форматы, число исходных правил, байты и SHA-256. Ссылка `*.txt` соответствует `format: text`.
-- YAML генерируется всегда, TEXT и MRS — для наборов, совместимых с domain. В штатном Docker-образе MRS компилируется автоматически при каждой публикации. `DOMAIN` преобразуется в точное имя, `DOMAIN-SUFFIX` — в `+.example.com`. При наличии `DOMAIN-KEYWORD` на устройстве в режиме TEXT/MRS публикация отменяется, ничего не отбрасывается. На YAML-устройстве несовместимый набор остаётся только в YAML.
-- Все артефакты и активная ревизия записываются в одной SQLite-транзакции. При ошибке компилятора, обратного чтения или валидации предыдущая ревизия остаётся доступной. Одинаковые доменные наборы компилируются один раз на публикацию. Проверка целостности и размер доступны в UI и заголовках `X-Content-SHA256`, `X-Rule-Revision`.
-- Пустой MRS нельзя создать официальным конвертером. Используется один точный служебный домен `mihomo-manager-empty.invalid` (зарезервирован, не добавляйте его в правила или локальную DNS-зону). В метаданных исходных правил 0, Mihomo может показать 1. Этот домен намеренно не является реальным назначением, но запрос именно к нему может совпасть с правилом.
-- Импорт MRS: «Правила FQDN → Импорт MRS». Поддерживаются только точные домены и `+.`; сложные wildcard и IP-наборы отклоняются. Лимит 1 МиБ сжатого файла и 10 000 строк. Импортируйте только доверенные файлы. Служебный домен пропускается, дубликаты не добавляются. Импорт не публикуется автоматически. Обновление внешних URL по расписанию пока не реализовано.
-- При переносе с YAML на MRS сначала выберите формат для тестового устройства, опубликуйте, проверьте наличие файлов, затем замените определения `central-*` с помощью кнопки «Конфиг». Сохраните имена провайдеров, URL, токен и порядок RULE-SET; новые пути заканчиваются на `.mrs`. Проверьте конфигурацию `mihomo -t`, затем однократно перечитайте её. Остальные MikroTik продолжат получать YAML по старым URL. Следующие публикации — без перезапуска.
+| Rule type | Enter in the domain field | Match |
+| --- | --- | --- |
+| DOMAIN | `api.example.com` | Exact hostname |
+| DOMAIN-SUFFIX | `example.com` | Domain and subdomains |
+| DOMAIN-KEYWORD | `example` | Substring; YAML only |
 
-Пример проверки на сервере менеджера (используйте токен из сгенерированного фрагмента и реальный ID устройства; не публикуйте токен):
+Use plain domain names, without schemes, paths or wildcard prefixes. The manager converts them to the appropriate provider syntax. MRS supports domain and IP CIDR sets, not classical keyword rules. Empty MRS sets use reserved placeholder entries; see the [Russian guide](README.ru.md).
+
+## Production and security
+
+Set `ADMIN_URL` to the browser-facing HTTPS origin and `PUBLIC_URL` to the router-facing origin. They may be different. The included [Nginx example](deploy/nginx.conf.example) illustrates how to separate administrative and provider paths; environment variables alone do not enforce that separation.
+
+Use secure cookies, a strong persistent secret, explicit network allowlists and management VLAN/VPN access. OIDC uses Authorization Code + PKCE S256 and signed ID tokens; admission requires the configured administrator group. All admitted administrators have full rights (no RBAC). Retain the local emergency login.
+
+See [SECURITY.md](SECURITY.md) for network restrictions, trust boundaries, backup handling and hardening. Do not expose Mihomo's management API to the public Internet.
+
+## Backups and migration
+
+The Compose named volume `data` is mounted at `/data`. SQLite stores rules, device inventory, assignments, revision history and the actual binary MRS artifacts.
+
+Download a consistent `.db` or `.db.gz` backup from the web UI, and separately preserve the original `.env`, especially `SECRET_KEY`. Restore on the destination instance, restart the manager and verify the active revision, provider hashes and tokens. A changed public origin requires updating provider URLs on routers.
+
+For an encrypted offline export of the database and environment, use the `.mmig` CLI utility. See [MIGRATION.md](MIGRATION.md). Do not use `docker compose down -v` on an instance whose data must be retained.
+
+## Documentation
+
+| Guide | Purpose |
+| --- | --- |
+| [Russian user guide](README.ru.md) | Configuration, policies, OIDC, monitoring |
+| [Deployment](DEPLOYMENT.md) | Production installation and acceptance checklist |
+| [Migration](MIGRATION.md) | Backups, restore and Windows-to-Linux migration |
+| [Security](SECURITY.md) | Hardening and trust model |
+| [Changelog](CHANGELOG.md) | Release history |
+| [Test report](TEST-REPORT.md) | Original release validation record |
+| [Historical documentation](README.history.md) | Archived version-specific instructions (may be outdated) |
+
+## Development and validation
 
 ```bash
-cd /opt/mihomo-manager
-docker compose exec manager mihomo -v
-docker compose exec manager python -c "from app.compiler import compile_mrs; print(len(compile_mrs(['+.example.com'])))"
-```
-
-Документация: https://wiki.metacubex.one/en/config/rule-providers/ ; исходный код конвертера https://github.com/MetaCubeX/mihomo/blob/v1.19.33/rules/provider/mrs_converter.go .
-
-## Подключение первого MikroTik
-
-1. Войдите в панель под пользователем и паролем из `.env`.
-2. Создайте группу «Тест», добавьте маршрутизатор. Если API недоступен — оставьте его пустым; pull всё равно работает.
-3. Укажите точное имя существующей proxy-группы в его Mihomo (`PROXY`, `HEL` и т. п.).
-4. Добавьте тестовый FQDN, назначьте его этому маршрутизатору или группе «Тест».
-5. Нажмите «Опубликовать». Публикация атомарно переключает ревизию для всех зарегистрированных устройств в SQLite. Для пустых YAML-наборов используется `payload: []`; особенности пустых MRS описаны ниже.
-6. В разделе маршрутизаторов нажмите «Конфиг» и скопируйте YAML-фрагмент. **Не заменяйте существующий config.yaml целиком.** Объедините существующий `rule-providers` с тремя `central-*` наборами, вставьте три `RULE-SET` в правильное место существующего списка `rules` (до `MATCH`, с учётом более ранних локальных правил). Не добавляйте повторные ключи YAML. Правила срабатывают только в режиме `rule` при наличии доменного имени у Mihomo.
-7. Проверьте конфигурацию используемой версией Mihomo, например `mihomo -t -d /root/.config/mihomo -f /root/.config/mihomo/config.yaml`, скорректировав реальные пути контейнера. Выполните однократное штатное перечитывание конфигурации/перезапуск. В дальнейшем изменения rule-providers загружаются каждые 60 секунд без перезапуска.
-8. Сохраните локальный кеш `./rules/central-*` в постоянном хранилище контейнера MikroTik. При недоступности менеджера Mihomo сможет использовать ранее сохранённые наборы (проверьте это на своём образе).
-9. Проверьте сетевую доступность URL из контейнера. У HTTPS сервера должна быть доверенная цепочка сертификатов.
-
-### API Mihomo (опционально)
-
-```yaml
-external-controller: 0.0.0.0:9090
-secret: "REPLACE_WITH_UNIQUE_RANDOM_SECRET"
-```
-
-Не открывайте API в интернет; ограничьте доступ IP центрального менеджера через management VLAN/VPN/firewall. Для передачи API secret используйте защищённую сеть или HTTPS API с доверенным сертификатом. В панели укажите origin, например `http://172.16.10.2:9090`, и secret. Менеджер периодически вызывает `/version` и `/providers/rules`, а кнопка обновления вызывает `PUT /providers/rules/central-{reject,direct,proxy}`. Статус API доступен при обновлении страницы/кнопке «Обновить экран». Успешный PUT не подтверждает точный хеш применённой ревизии; показываются результаты HTTP и метаданные провайдеров, если Mihomo их возвращает.
-
-## Правила и приоритеты
-
-- DOMAIN — точный FQDN; DOMAIN-SUFFIX — домен и поддомены; DOMAIN-KEYWORD — подстрока. IDN преобразуются в ASCII. Импорт: один домен на строку, один тип/политика/область на пакет, дубли пропускаются. Ошибка в строке отменяет пакет целиком.
-- Области: global, group, device. Один маршрутизатор может входить в одну группу. Для **одинакового типа и значения** действует приоритет device > group > global.
-- Пересечения разных типов и значений не разрешаются автоматически: порядок `REJECT → DIRECT → PROXY` действует для центральных наборов. Например, глобальная блокировка `DOMAIN-SUFFIX,example.com` может перекрыть точечное разрешение `DOMAIN,api.example.com`. Проверьте пересечения перед публикацией. Локальные правила, расположенные раньше, могут перекрыть все центральные.
-- Политики фиксированы: REJECT, DIRECT, PROXY. Целевая proxy-группа настраивается индивидуально на маршрутизаторе и задаётся локальным YAML. После изменения target нужно обновить YAML на маршрутизаторе.
-- Изменения правил не влияют на уже установленные соединения автоматически.
-- Rule Lookup — моделирование только центральных правил активной ревизии, не фактического маршрута, без DNS/Sniffer и локальных правил.
-- Публикация всех наборов атомарна на сервере; клиенты могут скачивать три набора в разное время. Тестируйте глобальные изменения сначала на правилах, назначенных тестовой группе, затем меняйте область и публикуйте повторно.
-- Откат создаёт новую ревизию, восстанавливает черновик и опубликованные правила в текущих форматах устройств; возможен при неизменной остальной топологии устройств и групп. При несовместимых правилах откат отменяется. Удаление устройства немедленно отзывает доступ к раздаче, но не удаляет правила из уже сохранённого кеша удалённого устройства.
-
-## Резервное копирование и восстановление
-
-В разделе «Ревизии и аудит» скачайте согласованную резервную копию SQLite (через SQLite backup API). Сохраните `.env` отдельно. Для восстановления остановите приложение, замените БД в named volume с использованием вспомогательного контейнера и удалите старые `-wal`/`-shm` только после остановки приложения. Пример для backup.db в текущем каталоге:
-
-```bash
-docker compose stop manager
-docker compose run --rm --no-deps -T --entrypoint sh manager -c 'cat > /data/manager.db && rm -f /data/manager.db-wal /data/manager.db-shm && chmod 600 /data/manager.db' < backup.db
-docker compose up -d
-```
-
-Перед восстановлением сохраните текущую копию. Не выполняйте `docker compose down -v`, если хотите сохранить данные. Для обновления кода используйте `docker compose up -d --build`, предварительно сделав backup.
-
-## Ограничения 0.3.0
-
-Один локальный администратор, без OIDC/RBAC, независимых пользовательских аккаунтов, изменения индивидуальных токенов без перерегистрации устройства, автоматического обнаружения конфликтов разных типов, редактирования названия групп, статистики трафика, точной аттестации применённой ревизии и полной конфигурации RouterOS/Mihomo. Публичный доступ к панели не рекомендован. Не размещайте базу на NFS. Статусы опроса хранятся в RAM; аудит и ревизии — в SQLite. Опубликованные файлы хранятся в SQLite (для старых ревизий YAML генерируется из снимка), поэтому внешняя раздача не сохраняется при недоступности приложения/БД; кеш на устройствах обеспечивает локальную автономность.
-
-## Тесты
-
-```bash
-python -m venv .venv
-source .venv/bin/activate
-pip install -r requirements.txt
+python -m pip install -r requirements.txt
+python -m pip check
 python -m unittest discover -s tests -v
 ```
 
-Проверены: авторизация и CSRF, импорт/нормализация, групповые правила, публикация, откат, lookup, конфигурация провайдера, backup, принудительное обновление (mock API). В версии 0.2.0 также проверены в Chromium интерфейс на 8 размерах viewport (320–1920 px), отсутствие горизонтального переполнения страницы, фиксированная боковая панель, навигация и модальные окна с имитацией ответов API. Прямой браузерный доступ к локальному HTTP заблокирован политикой тестовой среды. Docker и реальная интеграция с Mihomo не проверялись.
+CI also checks Python dependencies with pip-audit, builds the Docker image and runs the test suite inside the image with the real compiler. The v1.0.0 release workflow completed successfully. These checks do not replace a deployment-specific integration test, load test or independent security review.
 
-Документация: [rule-providers](https://wiki.metacubex.one/ru/config/rule-providers/), [REST API](https://wiki.metacubex.one/ru/api/), [routing rules](https://wiki.metacubex.one/ru/config/rules/).
+## Scope and license
 
-Для 0.3.0: 11 тестов прошли локально, один тест реального компилятора пропущен (бинарник не установлен). MRS-артефакты и импорт в интеграционных тестах используют mock компилятора; реальная сборка Docker, компиляция и тест на маршрутизаторе в этой среде не выполнены. Проверка реального компилятора встроена в Dockerfile.
+Mihomo Manager focuses on rule distribution and observability, rather than proxy switching, automatic failover or replacing the router configuration. It is an independent project, not an official MikroTik or MetaCubeX product.
 
-## v0.4.0 — внешние GeoSite / GeoIP
-
-Обновление поверх v0.3.0: скачайте резервную копию SQLite через панель, сохраните `.env`, распакуйте архив поверх существующего каталога проекта (не меняйте имя Compose project), выполните `docker compose up -d --build`. Не удаляйте volume `data`. Миграция создаёт таблицу sources автоматически. Старые ревизии и URL доменных провайдеров сохраняются.
-
-В разделе «Источники правил» добавьте название, тип GeoSite (domain) или GeoIP (ipcidr), формат MRS/YAML/TEXT, имя файла MetaCubeX без расширения (например telegram или ru), политику и область. Для MetaCubeX используется `https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/{geosite|geoip}/{name}.{mrs|yaml|txt}`. Доступность конкретного имени зависит от upstream. Можно вместо имени указать собственный HTTPS URL; его hostname необходимо явно разрешить в `.env` через `SOURCE_ALLOWED_HOSTS=rules.example.com,another.example.com`. Не разрешайте недоверенные или внутренние адреса; ограничьте исходящий сетевой доступ контейнера. Перенаправления не поддерживаются.
-
-Синхронизация — вручную или по интервалу (по умолчанию 86400 секунд; 0 отключает автоматическую загрузку). Синхронизация меняет только черновик; публикация выполняется вручную. Неудачная загрузка оставляет последнее рабочее содержимое. SHA-256 относится к нормализованному набору, а не оригинальному файлу. Новые несинхронизированные источники блокируют публикацию. Поддерживаются domain payload и CIDR payload, не classical-списки. Ограничения: 16 MiB загрузка, 500000 записей, 64 MiB декодированный MRS; очень большие наборы могут потребовать увеличения tmpfs/памяти.
-
-Доменные источники объединяются с локальными правилами; одинаковые локальные правила имеют преимущество перед внешними. Для конфликтов между источниками порядок REJECT → DIRECT → PROXY. Сначала проверяются доменные провайдеры, затем IP-провайдеры с no-resolve (без принудительного DNS-разрешения). В версиях до 0.5.0, а также в текущем режиме YAML/TEXT, GeoIP-провайдеры добавляются только для непустых политик активной ревизии. В YAML/TEXT после добавления или удаления последнего GeoIP-набора конкретной политики **обязательно обновите YAML на маршрутизаторе и перечитайте конфигурацию**; иначе Mihomo может сохранить старый локальный кеш. Менеджер не перезаписывает полный config.yaml. При наличии GeoIP формат IP-провайдера соответствует формату устройства, YAML имеет behavior ipcidr. Lookup поддерживает IP-адреса. Откат восстанавливает также снимок источников; интервальная синхронизация может снова обновить черновик.
-
-Проверка: локальные тесты используют mock загрузки и компиляции; Docker, настоящий бинарник Mihomo, доступность внешнего каталога и реальные устройства требуют проверки при развёртывании. IP MRS проходит проверку эквивалентности CIDR при публикации. Автоматической публикации, браузера полного каталога upstream и редактирования источников в этой версии нет (удалите и добавьте заново).
-
-## v0.4.1
-
-В источниках правил кнопка «Изменить» меняет политику и область без повторной загрузки базы. Изменения вступают в силу после публикации. На обзоре и странице маршрутизаторов ссылка Mihomo UI открывает API URL + `/ui/` в новой вкладке (например Zashboard). Секрет API не передаётся в URL. Если API URL не задан, ссылка не отображается. Миграция БД не требуется.
-
-## v0.4.2 — публикация только при изменениях
-
-Кнопка публикации недоступна, если черновик совпадает с активным снимком. API повторно проверяет снимок внутри транзакции SQLite BEGIN IMMEDIATE: неизменный черновик возвращает текущую ревизию и `changed: false`, без компиляции, новых артефактов и записи о публикации в аудите. Первая публикация и реальные изменения снимка возвращают `changed: true`. Комментарий к публикации, время синхронизации, ошибки источников и статусы API не создают новую ревизию. Изменения правил, назначений, источников и топологии, включая метаданные снимка, считаются изменениями. Откат к идентичному снимку также не увеличивает ревизию. Существующая история сохраняется.
-
-## v0.5.0 — каталог, диагностика правил и постоянные MRS-провайдеры
-
-### Обновление с 0.4.2
-
-Скачайте резервную копию SQLite через «Ревизии и аудит», сохраните `.env` отдельно. Распакуйте архив поверх прежнего каталога проекта и запустите `docker compose up -d --build`. Не удаляйте named volume. Добавляются колонки `devices.token_nonce` и `sources.exclusions`; старые токены действуют до явной ротации. Действующая ревизия и формат существующих устройств сохраняются. Новые устройства по умолчанию MRS. Для старых MRS-устройств после обновления появится неопубликованное изменение (новые постоянные IP-наборы); опубликуйте его, затем один раз получите новый «Конфиг», объедините с существующим config.yaml, проверьте `mihomo -t` и перечитайте конфигурацию. В дальнейшем добавление/удаление GeoIP не требует редактирования конфига. Откат формата в менеджере не меняет конфиг на самом маршрутизаторе.
-
-### Постоянные шесть провайдеров MRS
-
-Три domain (`central-reject`, `central-direct`, `central-proxy`) и три ipcidr (`central-ip-reject`, `central-ip-direct`, `central-ip-proxy`). Все шесть генерируются при каждой новой MRS-публикации, включая пустые. Для пустых MRS используются служебные точные записи `mihomo-manager-empty.invalid` и `0.0.0.0/32`; это **не истинно пустые бинарные наборы**. Такие записи могут совпасть с соответствующим специальным именем/IP, поэтому не используйте их для реального трафика. Метаданные показывают 0 пользовательских правил. При сборке Docker проверяется round-trip обоих маркеров официальным компилятором. До первой публикации новые URL могут возвращать 404. В YAML/TEXT сохранено прежнее поведение. Режим MRS не поддерживает DOMAIN-KEYWORD: массовая смена формата проверяет совместимость и отменяется целиком при ошибке.
-
-### Работа с правилами
-
-- «Источники правил → Каталог MetaCubeX»: GeoSite/GeoIP, формат, поиск, страницы, выбор имени и политики/области. Каталог получает дерево ветки meta через api.github.com, кеширует на час; при ошибке использует старый кеш, если он существует. Прямое добавление имени/URL остаётся доступным. Требуется исходящий HTTPS к api.github.com и raw.githubusercontent.com; неавторизованный GitHub API имеет лимиты, усечённое дерево помечается в UI.
-- «Содержимое» у источника показывает загруженные нормализованные записи, а у устройства — содержимое активного снимка по выбранной политике (логические входные записи, не побайтовое декодирование результирующего MRS). Поиск и пагинация.
-- «Изменить» у источника: исключения по одной точной записи на строку (`+.example.com`, `api.example.com`, `192.0.2.0/24`). Значение должно присутствовать в скачанном списке или среди ранее сохранённых исключений. Исключение действует только на данный источник, сохраняется между синхронизациями и публикуется вместе с черновиком. Оно не вычитает отдельный поддомен из широкого suffix или подсеть из более широкой сети, и не удаляет совпадения из других источников. Для исключения из широкого PROXY suffix можно добавить точное DIRECT правило (если нет более раннего REJECT и локальных правил). Произвольная приоритизация и универсальное вычитание шаблонов пока не реализованы.
-- «Конфликты» анализирует черновик по каждому устройству: совпадающие домены, пересечения DOMAIN/DOMAIN-SUFFIX и перекрытия IPv4/IPv6. Отображает до 100 примеров на устройство, по IP — одно найденное пересечение на сеть меньшего приоритета; полное пересечение DOMAIN-KEYWORD и локальные правила не анализируются. Порядок REJECT → DIRECT → PROXY внутри доменных и IP-наборов; сначала доменные, затем IP. Анализ носит информационный характер и не запрещает публикацию.
-- Предпросмотр публикации и «Сравнить» в истории: изменения правил/источников/устройств/групп, число затронутых устройств, добавленные/удалённые записи и ограниченные примеры. Комментарий к публикации. Если черновик меняется после предпросмотра, публикация из UI отклоняется с 409 до повторного открытия предпросмотра. API-клиенты могут передавать fingerprint из `/api/diff`; старый API без fingerprint совместим.
-- Индикатор неопубликованных изменений опрашивается каждые 15 секунд при открытой авторизованной панели, за исключением открытого модального окна.
-- «Токен» у устройства: после подтверждения старый токен немедленно отзывается; открывается обновлённый фрагмент YAML. Обновите Authorization на устройстве и перечитайте конфиг. Ротация не требует публикации и не меняет номер ревизии. API secret Mihomo не изменяется.
-
-### Проверка релиза
-
-26 автоматических тестов: 25 успешно, один пропущен из-за отсутствия реального Mihomo CLI. MRS и GitHub-каталог в новых тестах проверены с подменённым компилятором/кешем. JavaScript прошёл `node --check`. Docker-сборка, реальные загрузки GitHub, реальные устройства не проверены. Попытка browser smoke test была заблокирована политикой Chromium (ERR_BLOCKED_BY_ADMINISTRATOR); интерактивный интерфейс не подтверждён этим тестом. Начинайте с тестового маршрутизатора.
-
-## v0.5.1 — доступность каталога MetaCubeX
-
-Каталоги GeoSite и GeoIP загружаются отдельно через GitHub Trees API без рекурсивного обхода всей ветки. Последний успешный список сохраняется в SQLite на каждый тип. TTL — 1 час, повтор после ошибки автоматически не чаще 5 минут; ручное обновление — не чаще 5 секунд. При отсутствии успешного кеша показывается встроенный ограниченный список предполагаемых имён (наличие файлов не гарантируется). Ошибка и время успешного обновления отображаются в окне каталога. Синхронизация самих файлов и публикация остаются отдельными действиями.
-
-Опционально в `.env` задайте `GITHUB_TOKEN` (только для api.github.com) и `SOURCE_HTTPS_PROXY=http://proxy.example.com:3128` (для каталога и загрузки источников, не для API маршрутизаторов). Храните `.env` с правами 600. Не требуется добавлять параметры, если прямой доступ работает. После изменения `.env` выполните `docker compose up -d --force-recreate`. HTTPS проверка сертификатов остаётся включённой. Системные proxy-переменные намеренно не используются.
-
-Обновление: сделайте backup SQLite, распакуйте архив поверх проекта, выполните `docker compose up -d --build`. Таблица кеша создаётся автоматически; конфигурация маршрутизаторов не меняется.
-
-## 0.6.0 — мониторинг инфраструктуры
-
-Обновление с 0.5.1: скачайте резервную копию SQLite и отдельно сохраните `.env`. Распакуйте `mihomo-manager-v0.6.0.zip` поверх существующего каталога (не меняйте имя Compose-проекта), затем `docker compose up -d --build`. Схема мониторинга добавляется автоматически. Публиковать правила заново, менять токены маршрутизаторов и `config.yaml` для этого обновления не требуется. Не удаляйте volume `data`.
-
-- На «Обзоре» отображается агрегированное состояние устройств. Нажмите имя маршрутизатора в обзоре или списке устройств для открытия мониторинга. На странице устройства доступны наблюдаемые провайдеры, группы, выбранный прокси, задержка и графики. Отдельный URL Zashboard можно изменить в настройках устройства.
-- В «Настройках» регулируются интервал REST (30 секунд по умолчанию), число ошибок до Offline (3), период хранения подробных данных (24 часа), 5-минутных агрегатов (30 дней) и событий (90 дней). Интервал — пауза между циклами; медленные устройства могут увеличить фактический период. Параллелизм REST ограничен пятью запросами, тайм-аут HTTP — 10 секунд. `POLL_INTERVAL` из прежнего `.env` теперь относится к циклу внешних источников, а не к опросу устройств.
-- WebSocket `/traffic` по умолчанию включён: одна исходящая сессия на мониторируемое устройство, автоматическое восстановление с задержкой до 60 секунд. При недоступности WS используются разности накопительных счётчиков `/connections` за REST-интервал. Живые показатели обновляются интерфейсом каждые 10 секунд; исторические графики используют REST-замеры, а не сохраняют каждое WebSocket-сообщение. Нулевые значения отличаются от отсутствующих измерений. Память и количество соединений берутся из `/connections`; адреса и содержимое соединений не сохраняются.
-- Статус провайдера «Согласуется» означает, что сервер подготовил ответ с текущим хешем, а последнее число правил в API совпало с ожидаемым. Это не доказательство доставки или применения файла, поскольку API не возвращает точный хеш загруженного содержимого. Выдача старой ревизии с идентичным хешем считается совпадением содержимого. Нормализация MRS может изменить число записей; при расхождении проверьте Zashboard. Удалённые клиенты, не обращавшиеся к менеджеру после обновления, не имеют истории выдачи.
-- Режим обслуживания подавляет новые события доступности и смены узла, но сохраняет мониторинг. Отключение мониторинга останавливает фоновый опрос и WebSocket после следующего цикла. Принудительное обновление остаётся доступным вручную. События синхронизации источников и изменения доступности/выбранного прокси сохраняются в SQLite. Мониторинг не входит в публикуемый снимок и не создаёт ревизий правил.
-- Ручной тест задержки отправляется через API выбранного Mihomo; тестовый URL — `https://www.gstatic.com/generate_204`, тайм-аут 5 с. Показатель зависит от доступности этого URL, не только от RTT узла.
-- Не публикуйте API Mihomo в интернете. Запросы REST и WS идут напрямую; TLS проверяется, автоматические перенаправления не разрешены. Используйте management VLAN/VPN или защищённый API. Доступ к `/metrics` и `/monitoring/zabbix` ограничьте IP сервера мониторинга.
-
-### Zabbix / Prometheus
-
-Сгенерируйте отдельный токен `openssl rand -hex 32`, установите `MONITOR_TOKEN` в существующем `.env` и пересоздайте контейнер (`docker compose up -d --force-recreate`). Без токена оба endpoint возвращают 401. Не используйте API secret устройства или ключ сессии как этот токен.
-
-```bash
-curl -H "Authorization: Bearer $MONITOR_TOKEN" http://127.0.0.1:8080/metrics
-curl -H "Authorization: Bearer $MONITOR_TOKEN" http://127.0.0.1:8080/monitoring/zabbix
-```
-
-Перед командами задайте переменную оболочки `MONITOR_TOKEN` безопасным способом; не вставляйте реальные секреты в историю команд. Пример шаблона для Zabbix 7.0 находится в `monitoring/zabbix-7.0.yaml`: HTTP agent, зависимое LLD по устройствам, зависимые метрики. При импорте задайте макросы `{$MIHOMO.URL}` и `{$MIHOMO.TOKEN}` (Secret text). Шаблон не импортировался в настоящий Zabbix в среде сборки; проверьте совместимость формата импорта вашей версии. Триггеры настройте с учётом maintenance и неизвестных значений. Метрики `providers_consistent` означают приблизительную согласованность, не аттестацию хеша. Метки Prometheus используют стабильный `device_id`. Неизмеренные показатели пропускаются.
-
-Документация API: https://wiki.metacubex.one/en/api/ . Проверки релиза: `python -m unittest discover -s tests -v`, `node --check app/static/app.js`, `node --check app/static/monitor.js`. Реальная Docker-сборка, компилятор MRS, маршрутизаторы, WebSocket с реальным Mihomo и импорт Zabbix не проверены; браузерная проверка заблокирована политикой среды. Пилотное обновление рекомендуется выполнить на одном экземпляре менеджера.
-
-## v0.7.0 — управление прокси
-
-Обновление: сделайте backup SQLite, распакуйте архив поверх существующего проекта, `docker compose up -d --build`. Новые таблицы создаются автоматически, `.env`, конфигурации маршрутизаторов и опубликованные ревизии не меняются.
-
-Раздел «Управление прокси»: переключение групп Selector, массовый выбор по точному имени группы и узла, история подтверждённых переключений и возврат с проверкой текущего выбора. После PUT выполняется контрольный GET; при сетевой ошибке состояние может быть неопределённым — проверьте Zashboard. Операции не закрывают существующие соединения автоматически. Для матрицы нажмите «Проверить матрицу»: HTTP-проверки через каждый узел используют gstatic generate_204, таймаут 5 с; одинаковые имена на разных устройствах не гарантируют одинаковый сервер. Статистика за 24 часа, хранение измерений 7 дней; пустое значение означает неуспешную проверку, не packet loss. Группы url-test/fallback не переключаются менеджером.
-
-Failover выключен по умолчанию. Настраивается отдельно для Selector. Пример: основной Helsinki, резервы Riga | Stockholm, 3 последовательные ошибки, пауза 600 секунд. Каждая политика проверяется в цикле с паузой 60 секунд после завершения обхода; при отказах выбирается первый доступный кандидат по заданному порядку. Автоматические измерения отделены от ручных. Узел вне списка кандидатов не переключается. Режим обслуживания и выключенный мониторинг подавляют автоматические действия. Автоматического возврата при восстановлении основного узла нет. При работе с критическими сервисами предварительно испытайте на тестовом маршрутизаторе; проверки HTTP не доказывают доступность всех приложений. Не рекомендуется одновременно управлять той же группой из нескольких систем.
-
-Раздел «Соединения»: до 2000 текущих соединений одного выбранного устройства, поиск и подтверждаемое закрытие отдельного соединения; история трафика пользователей не сохраняется. Изменения прокси и настройки failover не увеличивают ревизию правил. API административный, с существующей cookie-аутентификацией и CSRF для изменений.
-
-Ограничения: уведомления SMTP/Telegram/webhook, автооптимизация Best quality, периодические проверки всех узлов без политики, графики истории качества, Health Score, массовые операции с режимами/соединениями, CSV и оставшиеся улучшения мониторинга отложены. Реальные API, Docker, браузер и MRS-компилятор не испытаны в данной среде. Unit tests с mock API не заменяют интеграционные испытания.
-
-## v0.8.2 — восстановление SQLite из backup
-
-В разделе «Публикации и backup» можно выбрать «Восстановить» напротив локальной копии или «Загрузить backup» для ранее скачанного файла SQLite. Поддерживаются самодостаточные файлы backup с текущей схемой v0.8.1/v0.8.2 размером до 256 МиБ; не используйте копию живого файла manager.db без его WAL. При работе через reverse proxy разрешите соответствующий размер тела запроса для `/api/restore/upload` (например, `client_max_body_size 256m;` в Nginx).
-
-1. Используйте доверенный backup и исходный `.env`, в частности `SECRET_KEY`. Проверка ключа возможна только при наличии зашифрованных API secrets в копии.
-2. Подтвердите восстановление. Менеджер проверяет формат SQLite, целостность, внешние ключи, структуру таблиц и доступность активной ревизии. Копия помещается в `/data/restore/pending.db`. До перезапуска можно отменить операцию.
-3. Выполните `docker compose restart manager` в каталоге проекта. На старте, до запуска фоновых задач, приложение создаёт страховочную копию текущей базы и восстанавливает подготовленную копию посредством SQLite Backup API. Не запускайте несколько экземпляров приложения на одном volume.
-4. Проверьте `/healthz`, список устройств, активную ревизию, настройки и провайдеры. Изменения после даты backup будут потеряны. Токены и API secrets восстанавливаются из копии; при ротации токенов после даты backup конфигурации устройств могут требовать обновления. Старый кеш Mihomo обновится при следующем запросе провайдеров. Canary отменяется, записи о выдаче провайдеров очищаются, автопубликация и политики Auto Failover отключаются до ручной проверки.
-
-Страховочные копии `before-*.db` доступны для скачивания в интерфейсе, находятся в `/data/restore/` и не удаляются политикой хранения обычных backup. Скачивайте их и контролируйте свободное место. Для возврата к страховочной копии загрузите её через «Загрузить backup».
-
-Если восстановление не удалось и контейнер не запускается, остановите его и проверьте логи. Для отмены ожидающего восстановления без удаления volume: `docker compose stop manager`, затем `docker compose run --rm --no-deps --entrypoint sh manager -c 'rm -f /data/restore/pending.db'`, затем `docker compose up -d`. При необходимости восстановите страховочную копию по инструкции ручного восстановления. Не используйте `down -v`. Резервные копии не включают `.env`, конфигурации MikroTik или сами контейнеры.
-
-## v0.8.3 — обслуживание и история качества
-
-- «Обслуживание»: настройка хранения последних 2–1000 ревизий (по умолчанию 50, автоочистка выключена), ручная очистка, объём бинарных артефактов, скачивание и удаление страховочных копий. Активная ревизия и обе ревизии текущего Canary защищены независимо от лимита. Очистка удаляет артефакты только вместе с удаляемой ревизией; освобождённые страницы SQLite могут использоваться повторно, размер файла не обязан уменьшиться. Перед очисткой скачайте backup. При восстановлении автоочистка сбрасывается в выключенное состояние.
-- «История качества»: выбор устройства и прокси, периоды 1/6/24/168 часов, график задержки с пропусками при неуспешном замере, график результатов отдельных проверок, средняя задержка, P95 и успешность. Графики локальные SVG, без CDN. Источник данных — существующие proxy_samples; срок хранения 7 дней.
-- «Матрица политик»: копирование итоговых назначений источников между устройствами. Создаются индивидуальные переопределения, включая NONE для отсутствующего назначения; FQDN и цели маршрутизации не копируются. Если целевое устройство имеет базовое индивидуальное назначение, которое нельзя заменить на NONE, вся операция отменяется. Публикация остаётся отдельной операцией.
-- «Политики маршрутизации»: удаление неиспользуемой пользовательской политики из черновика. Встроенные и используемые правилами/источниками политики защищены. После публикации обновите YAML на маршрутизаторах, удалив соответствующие RULE-SET и providers. Старые ревизии остаются доступными до очистки.
-
-Обновление с v0.8.2: скачайте резервную копию, распакуйте архив поверх проекта и выполните `docker compose up -d --build`. Структура БД не изменена, старые совместимые backup поддерживаются. Уведомления не добавлены. ECharts, постоянные профили проверки сервисов, общие графики трафика, отключение политик, сохранение фильтров и светлая тема в этот выпуск не входят. Реальный Docker/Mihomo и браузер не проверены.
-
-## v0.9.0 — OIDC и административный доступ (без RBAC)
-
-Все допущенные пользователи обладают полными административными правами. При первом запуске войдите с прежними `ADMIN_USER` / `ADMIN_PASSWORD` из `.env`; существующие браузерные сессии v0.8.x больше не действуют. Секретный ключ, токены устройств, данные маршрутизаторов и ревизии не меняются. Перед обновлением сделайте резервную копию БД и `.env`.
-
-### Keycloak / другой OIDC IdP
-
-1. Убедитесь, что `PUBLIC_URL=https://<имя менеджера>` и `COOKIE_SECURE=true`, TLS работает через reverse proxy. Контейнер должен доверять сертификату IdP.
-2. В Keycloak создайте OIDC client, например `mihomo-manager`. Включите Client authentication и Standard flow; отключите Direct access grants и ненужные потоки. Укажите точный Valid redirect URI `https://<имя менеджера>/auth/oidc/callback`. Используется Authorization Code Flow с PKCE S256 и конфиденциальным клиентом.
-3. Создайте группу `mihomo-admins` и назначьте ей только администраторов. В Client scopes добавьте mapper Group Membership, Token Claim Name `groups`, Add to ID token = ON. При Full group path = OFF задайте в менеджере `mihomo-admins`; при ON — точный полный путь, например `/mihomo-admins`. Присутствие группы только в access token недостаточно.
-4. В Mihomo Manager откройте «Аутентификация». Укажите Issuer (например `https://sso.example.com/realms/master`, без завершающего `/`), Client ID, Client Secret, имя группы и claim. Включите SSO, сохраните и нажмите проверку IdP. Discovery, authorization, token и JWKS endpoints должны использовать HTTPS и один origin. Token endpoint должен поддерживать `client_secret_post`.
-5. Проверьте вход SSO в отдельном браузере: участник группы входит, пользователь без группы получает отказ. Не отключайте локальный аварийный вход. Для других IdP требования те же. Проверка discovery не проверяет client secret и весь вход.
-
-Client Secret хранится в SQLite в зашифрованном виде (Fernet, существующий SECRET_KEY); интерфейс не возвращает его. OIDC ID token проверяется по ключу JWKS, подписи, issuer, audience, exp/iat, nonce, azp при необходимости и точному членству в группе. State одноразовый и привязан к cookie, PKCE verifier хранится на сервере. IdP должен добавлять группы в ID token. Членство проверяется при входе, не непрерывно: после удаления пользователя из группы отзовите его сессии в менеджере либо заблокируйте учётную запись. Выход завершает локальную сессию; глобальный logout IdP пока не реализован. Отображается имя из ID token, фото не загружается.
-
-### Пользователи, сессии и аудит
-
-Раздел «Пользователи и сессии»: дополнительные локальные администраторы (Argon2id), автоматически созданные OIDC-аккаунты, блокировка, смена локального пароля, отзыв сессий. Аварийная учётная запись по-прежнему задаётся через переменные окружения, её нельзя отключить в интерфейсе. Пароль аварийного администратора не записывается в SQLite; защитите файл `.env`. Сессии хранятся на сервере; cookie содержит случайный непрозрачный идентификатор, база — его SHA-256. По умолчанию срок 24 часа, тайм-аут неактивности 60 минут, максимум 5 сессий на пользователя. При восстановлении backup все сессии и незавершённые OIDC flow аннулируются. Блокировка и изменение пароля отзывают сессии пользователя. Старые backup v0.8.1–v0.8.4 без таблиц аутентификации принимаются при совпадении остальной схемы; миграция создаёт новые таблицы. Восстановление более ранней копии удаляет текущие настройки IdP и пользователей, если их в копии не было.
-
-В аудите фиксируются пользователь и IP, успешные и неуспешные входы, изменения настроек, пользователи и отзыв сессий. Доступен поиск по пользователю/IP/описанию, действию и периоду, CSV последних 1000 подходящих записей. IP — адрес, который видит ASGI; настройте доверенные reverse proxy на уровне сервера, не доверяйте произвольному X-Forwarded-For. Автоматические действия помечаются system. Защита входа ограничивает попытки по IP в памяти процесса; после рестарта счётчик сбрасывается. На обратном прокси рекомендуется дополнительно настроить rate limit `/api/login` и `/auth/oidc/start`, ограничить размер тела запроса (для restore до 256 МиБ), не журналировать query string callback с кодом авторизации.
-
-### Hardening / исходящие соединения
-
-Контейнер уже работает без root, read-only root filesystem, без capabilities, no-new-privileges. Добавлены CSP (локальные скрипты, inline styles нужны интерфейсу), X-Frame-Options, nosniff, Referrer-Policy, HSTS для HTTPS, no-store для динамических ответов. Uvicorn access log отключён, чтобы не записывать коды OIDC. Не открывайте панель управления в интернет без необходимости. Настройте в `.env` `MANAGEMENT_CIDRS` (например `172.31.255.0/24`) для ограничения API маршрутизаторов: в этом режиме допускаются только literal IP из указанных подсетей, REST и WebSocket проверяются, loopback/link-local/multicast запрещены. Пустое значение сохраняет старое поведение, в production заполните его. `OIDC_ALLOWED_HOSTS` — список доверенных имён IdP, например `sso.example.com`. `SOURCE_ALLOWED_HOSTS` ограничивает внешние источники, HTTPS и порт 443 проверяются, редиректы отключены. Эти меры не являются полной защитой от SSRF/DNS rebinding: используйте исходящий firewall/ACL, доверенные DNS, ограничьте доступ к административной панели, а также доступ маршрутизаторов к URL тестирования сервисов. Ограничение Content-Length не заменяет лимит тела на reverse proxy. Проверка зависимостей на CVE и внешнее тестирование безопасности ещё необходимы.
-
-### Проверки и ограничения релиза
-
-67 тестов запущены локально (66 успешны, 1 пропущен — реальный MRS compiler). OIDC тестировался с локально подписанным RSA JWT и mock IdP; реальный Keycloak, Docker build и браузерная интеграция не проверены. SLO, IdP photo и полный security audit не входят в этот пакет. RBAC, уведомления, управление прокси, история качества и Auto Failover не возвращались.
-
-## v0.9.1 — интерфейс
-
-Компактная таблица источников рассчитана на Full HD и меньшие окна: на узких экранах таблица прокручивается внутри своей панели. Полный URL и SHA-256 доступны через «Ещё» и в подсказках; «Назначения» и синхронизация доступны сразу. Все исходные операции сохранены. Обновление с 0.9.0 не требует миграции БД или изменения конфигурации Mihomo. Сборка содержит только изменения интерфейса и версии, не полный аудит безопасности.
-
-## v0.9.2 — лабораторный OIDC без TLS
-
-По умолчанию OIDC по-прежнему требует HTTPS и Secure cookies. Только для изолированной тестовой сети с тестовыми пользователями можно явно разрешить HTTP через `.env`:
-
-```ini
-PUBLIC_URL=http://192.168.10.50:8080
-COOKIE_SECURE=false
-OIDC_ALLOW_HTTP=true
-OIDC_ALLOWED_HOSTS=192.168.10.60
-```
-
-Замените адреса на реальные (в `OIDC_ALLOWED_HOSTS` только имя хоста или IP, без схемы, порта и пути). Если IdP работает по HTTPS, укажите его фактический HTTPS issuer; HTTP разрешается, но не навязывается. Для HTTP issuer список разрешённых хостов обязателен. `PUBLIC_URL` должен совпадать с адресом браузера и по-прежнему используется для выдачи правил. Пересоздайте контейнер: `docker compose up -d --build --force-recreate`.
-
-В клиенте IdP зарегистрируйте точный Redirect URI, отображаемый на странице «Аутентификация»: например `http://192.168.10.50:8080/auth/oidc/callback`. Укажите issuer, например `http://192.168.10.60:8080/realms/test`, Client ID, Client Secret и группу администраторов. Keycloak должен разрешать HTTP для лабораторного realm (Realm settings → General → Require SSL; режим None только для изолированной лаборатории, External requests допускает частные адреса). Не ослабляйте настройки рабочего realm. Проверка подписей JWT, issuer/audience/nonce, state, PKCE и группы не отключается. Discovery, token и JWKS по-прежнему ограничены origin issuer, включая схему; HTTPS-сертификаты проверяются штатно. Для HTTP отключается Secure у cookie OIDC state и пользовательской сессии, сохраняются HttpOnly и SameSite=Lax. Не используйте реальные пароли или секреты: HTTP допускает перехват и подмену трафика, включая JWKS, токены и cookies.
-
-Перед переходом на production установите `OIDC_ALLOW_HTTP=false`, HTTPS `PUBLIC_URL`, `COOKIE_SECURE=true` и HTTPS issuer; обновите Redirect URI в IdP. Перезапуск при изменении параметров транспорта отзывает OIDC-сессии и незавершённые потоки. Локальный аварийный администратор доступен. Токены маршрутизаторов и схема БД не меняются. Если меняется PUBLIC_URL, учитывайте URL провайдеров на устройствах. Отдельный ADMIN_URL в этой версии не добавлен.
-
-Проверено: 69 тестов успешно, один пропущен (реальный MRS). Лабораторный HTTP flow проверен с mock discovery/token/JWKS и подписанным RSA ID token; реальный Keycloak и Docker не проверялись. Тест агрегации Dashboard один раз не прошёл в общем прогоне, затем успешно прошёл отдельно и при повторном полном прогоне.
-
-
-## v0.9.3 — диагностика отказа OIDC
-
-Если callback завершился отказом, проверьте `docker compose logs --tail=100 manager` и журнал аудита (`login.failed`). При `OIDC_ALLOW_HTTP=true` подробное диагностическое сообщение также выводится в браузере. В обычном режиме публичный ответ остаётся общим. Повторите вход с новой страницы авторизации: state и authorization code одноразовые.
-
-- `OIDC administrator group: Group claim missing from ID token`: проверьте mapper Group Membership, Token Claim Name и Add to ID token.
-- `Required administrator group absent`: точное совпадение имени группы, включая регистр и начальный `/` при Full group path.
-- `OIDC token exchange: HTTP 401 (invalid_client)`: проверьте Client ID, Client Secret и Client authentication.
-- `invalid_grant`: повторите вход; проверьте redirect URI, PKCE и время жизни кода.
-- `TLS certificate verification failed`: проверьте цепочку доверия в контейнере; не отключайте проверку HTTPS-сертификатов.
-- `ID token validation`: проверьте настройки подписи, issuer, audience и синхронизацию часов.
-
-Проверка сохранённого IdP в интерфейсе проверяет discovery, но не подтверждает работоспособность client secret или наличие групп в токене. Изменять `.env` или БД для обновления с v0.9.2 не требуется. Эта версия улучшает диагностику, а не исправляет неизвестную конфигурацию IdP автоматически. Проверено 69 успешных тестов и один пропуск реального MRS; реальное подключение к Keycloak и Docker build не проверены.
+No project license has been declared in this repository at the time of writing. Consult the repository owner before redistribution or reuse; upstream components retain their own licenses.
