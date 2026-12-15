@@ -15,14 +15,22 @@ class Release100(unittest.TestCase):
 
     def test_gzip_download_restore_and_stats(self):
         d=self.device(); self.rule('before.example'); self.post('publish',{})
-        # Use genuine stored artifact bytes; an MRS fixture stands in for the external compiler.
-        fake=b'MRS-test-fixture\x00'*120
+        # Publication produces real MRS artifacts when the compiler is installed.
+        # Only seed a fixture in environments without the external compiler.
+        query="SELECT revision_id,device_id,policy,content,rule_count,sha256,placeholder FROM artifacts WHERE format='mrs' ORDER BY revision_id,device_id,policy"
         with m.db(True) as c:
             rev=c.execute('SELECT max(id) FROM revisions').fetchone()[0]
-            c.execute('INSERT INTO artifacts VALUES(?,?,?,?,?,?,?,?)',(rev,d,'PROXY','mrs',fake,1,hashlib.sha256(fake).hexdigest(),0))
+            if not m.compiler.executable():
+                fake=b'MRS-test-fixture\x00'*120
+                c.execute('INSERT INTO artifacts VALUES(?,?,?,?,?,?,?,?)',(rev,d,'PROXY','mrs',fake,1,hashlib.sha256(fake).hexdigest(),0))
+            before=[tuple(row) for row in c.execute(query)]
+        binary=next(row[3] for row in before if row[:3]==(rev,d,'PROXY'))
+        if m.compiler.executable():
+            self.assertIn(('DOMAIN-SUFFIX','before.example'),m.compiler.decode_mrs(binary))
         token=m.token(d)
         stats=self.client.get('/api/backup/stats').json()
-        self.assertEqual(stats['mrs_bytes'],len(fake)); self.assertEqual(stats['mrs_count'],1)
+        self.assertEqual(stats['mrs_bytes'],sum(len(row[3]) for row in before))
+        self.assertEqual(stats['mrs_count'],len(before))
         r=self.client.get('/api/backup?compressed=true')
         self.assertEqual(r.headers['content-type'],'application/gzip')
         self.assertTrue(gzip.decompress(r.content).startswith(migration.SQLITE))
@@ -33,10 +41,10 @@ class Release100(unittest.TestCase):
         self.h={'X-CSRF-Token':self.client.post('/api/login',json={'username':'admin','password':'test-password-12345'}).json()['csrf']}
         self.assertEqual(self.payload(d),['DOMAIN-SUFFIX,before.example']); self.assertEqual(m.token(d),token)
         with m.db() as c:
-            self.assertEqual(c.execute("SELECT content FROM artifacts WHERE format='mrs'").fetchone()[0],fake)
+            self.assertEqual([tuple(row) for row in c.execute(query)],before)
         response=self.client.get(f'/providers/{d}/proxy.mrs',headers={'Authorization':'Bearer '+token})
-        self.assertEqual(response.status_code,200); self.assertEqual(response.content,fake)
-        self.assertEqual(response.headers['X-Content-SHA256'],hashlib.sha256(fake).hexdigest())
+        self.assertEqual(response.status_code,200); self.assertEqual(response.content,binary)
+        self.assertEqual(response.headers['X-Content-SHA256'],hashlib.sha256(binary).hexdigest())
 
     def test_local_gzip_and_access(self):
         name=self.post('release81/backup')['file']
