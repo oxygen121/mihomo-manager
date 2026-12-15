@@ -1,0 +1,9 @@
+.env
+__pycache__/
+.pytest_cache/
+*.db*
+
+*.mmig
+*.db.gz
+.env.*
+!.env.example
