@@ -4,6 +4,7 @@ from contextlib import closing
 from datetime import datetime, timezone
 from fastapi import Depends, Request
 from . import main as m
+from .storage import backup_dir
 
 from .backup_io import limit_bytes,expand,download as stream_download,CHUNK
 UPLOAD_LOCK=threading.Lock()
@@ -85,13 +86,14 @@ def apply_pending():
     # Keep a separate safety copy outside regular backup retention.
     safety=folder()/('before-'+datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S')+'-'+os.urandom(3).hex()+'.db')
     fd=os.open(safety,os.O_CREAT|os.O_EXCL|os.O_WRONLY,0o600); os.close(fd)
-    with closing(sqlite3.connect(m.DATA/'manager.db')) as live, closing(sqlite3.connect(safety)) as dst: live.backup(dst)
+    with closing(sqlite3.connect(m.DATA/'manager.db')) as live, closing(sqlite3.connect(safety)) as dst: live.backup(dst); dst.execute('PRAGMA journal_mode=DELETE')
     # Work on a private copy; never change the staged backup itself.
     fd,tmp=tempfile.mkstemp(dir=folder(),suffix='.tmp'); os.close(fd)
     try:
         shutil.copyfile(p,tmp)
         with closing(sqlite3.connect(tmp)) as src:
             src.execute('PRAGMA trusted_schema=OFF')
+            src.execute('PRAGMA journal_mode=DELETE')
             m.auth.init(src)
             src.execute('DELETE FROM auth_sessions'); src.execute('DELETE FROM auth_flow')
             src.execute('DELETE FROM rollout'); src.execute('DELETE FROM monitor_receipts'); src.execute('DELETE FROM proxy_policies'); src.execute('DELETE FROM proxy_auto_samples'); src.execute('DELETE FROM proxy_switches')
@@ -112,7 +114,7 @@ def status(_=Depends(m.admin)):
 @m.app.post('/api/restore/local/{name}')
 def local(name:str,_=Depends(m.admin)):
     if not NAME.fullmatch(name): m.fail('Invalid filename',400)
-    source=m.DATA/'backups'/name
+    source=backup_dir(m.DATA)/name
     if not source.is_file(): m.fail('Backup not found',404)
     fd,tmp=tempfile.mkstemp(dir=folder()); os.close(fd)
     from pathlib import Path
@@ -157,7 +159,7 @@ def stats(_=Depends(m.admin)):
     def size(p):
         try:return p.stat().st_size
         except FileNotFoundError:return 0
-    return {'db_bytes':size(m.DATA/'manager.db'),'wal_bytes':size(m.DATA/'manager.db-wal'),'artifact_bytes':a[1],'artifact_count':a[0],'mrs_bytes':a[2],'mrs_count':a[3],'revisions':count,'backup_bytes':sum(size(p) for p in (m.DATA/'backups').glob('*.db')),'safety_bytes':sum(size(p) for p in folder().glob('before-*.db')),'free_bytes':shutil.disk_usage(m.DATA).free,'limit_bytes':limit_bytes()}
+    return {'db_bytes':size(m.DATA/'manager.db'),'wal_bytes':size(m.DATA/'manager.db-wal'),'artifact_bytes':a[1],'artifact_count':a[0],'mrs_bytes':a[2],'mrs_count':a[3],'revisions':count,'backup_bytes':sum(size(p) for p in backup_dir(m.DATA).glob('*.db')),'safety_bytes':sum(size(p) for p in folder().glob('before-*.db')),'free_bytes':shutil.disk_usage(m.DATA).free,'limit_bytes':limit_bytes()}
 
 @m.app.delete('/api/restore')
 def cancel(_=Depends(m.admin)):

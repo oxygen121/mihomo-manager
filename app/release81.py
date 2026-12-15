@@ -5,6 +5,7 @@ from datetime import datetime, timezone
 from fastapi import Depends
 from pydantic import BaseModel, Field
 from . import main as m
+from .storage import backup_dir
 
 class Settings(BaseModel):
     auto_publish:bool=False
@@ -57,20 +58,26 @@ def auto_publish(c):
 
 
 def backup_now():
-    folder=m.DATA/'backups'; folder.mkdir(mode=0o700,exist_ok=True)
+    folder=backup_dir(m.DATA); folder.mkdir(mode=0o700,exist_ok=True)
     path=folder/(datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S')+'-'+os.urandom(3).hex()+'.db')
     temp=path.with_suffix('.tmp')
+    from .backup_io import snapshot
+    import shutil
+    local=snapshot(m.DATA)
     try:
-        fd=os.open(temp,os.O_CREAT|os.O_EXCL|os.O_WRONLY,0o600); os.close(fd)
-        with closing(sqlite3.connect(m.DATA/'manager.db')) as src, closing(sqlite3.connect(temp)) as dst:
-            src.backup(dst)
+        with closing(sqlite3.connect(local)) as dst:
             if dst.execute('PRAGMA quick_check').fetchone()[0]!='ok': raise RuntimeError('Backup integrity check failed')
+        fd=os.open(temp,os.O_CREAT|os.O_EXCL|os.O_WRONLY,0o600)
+        with os.fdopen(fd,'wb') as out, local.open('rb') as src:
+            shutil.copyfileobj(src,out)
+            out.flush(); os.fsync(out.fileno())
         temp.replace(path)
         with m.db(True) as c:
             keep=settings(c).backup_keep; m.audit(c,'backup.created',path.name)
         for p in sorted(folder.glob('*.db'),reverse=True)[keep:]: p.unlink()
         return path.name
-    finally: temp.unlink(missing_ok=True)
+    finally:
+        temp.unlink(missing_ok=True); local.unlink(missing_ok=True)
 
 
 def device_revision_id(c,id):
@@ -112,7 +119,7 @@ def finish(c,promote):
 @m.app.get('/api/release81')
 def status(_=Depends(m.admin)):
     with m.db() as c:
-        r=active(c); return {'settings':settings(c).model_dump(),'rollout':{**r,'devices':json.loads(r['devices']),'evidence':evidence(c,r)} if r else None,'backups':sorted([p.name for p in (m.DATA/'backups').glob('*.db')],reverse=True)}
+        r=active(c); return {'settings':settings(c).model_dump(),'rollout':{**r,'devices':json.loads(r['devices']),'evidence':evidence(c,r)} if r else None,'backups':sorted([p.name for p in (backup_dir(m.DATA)).glob('*.db')],reverse=True)}
 
 @m.app.put('/api/release81')
 def configure(x:Settings,_=Depends(m.admin)):
@@ -178,13 +185,14 @@ async def loop():
             await asyncio.to_thread(tick)
             await asyncio.to_thread(m.release83.tick)
         except Exception as e:
-            with m.db(True) as c: m.audit(c,'release.error',type(e).__name__)
+            import logging
+            logging.getLogger(__name__).exception('Release maintenance cycle failed')
 
 import re
 @m.app.get('/api/release81/backup/{name}')
 def download(name:str,compressed:bool=False,_=Depends(m.admin)):
     if not re.fullmatch(r'\d{8}T\d{6}-[0-9a-f]{6}\.db',name): m.fail('Not found',404)
-    p=m.DATA/'backups'/name
+    p=backup_dir(m.DATA)/name
     if not p.is_file(): m.fail('Not found',404)
     from .backup_io import download as stream_download
     return stream_download(p,name,compressed)
@@ -198,7 +206,7 @@ class ServiceProbe(BaseModel):
 async def service_probe(x:ServiceProbe,_=Depends(m.admin)):
     from urllib.parse import urlsplit,quote
     if not m.network.probe_allowed(x.url):m.fail('HTTPS probe host not approved; configure PROBE_ALLOWED_HOSTS')
-    d=m.proxy.device(x.device)
+    d=await asyncio.to_thread(m.proxy.device,x.device)
     known=await m.proxy.groups(d)
     if x.target not in known: m.fail('Unknown target')
     try:

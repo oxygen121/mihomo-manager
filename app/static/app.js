@@ -11,7 +11,15 @@ Object.assign(icons,{sources:'<path d="M4 5h16v14H4zM4 10h16M9 10v9"/>',matrix:'
 const icon=k=>`<svg class="nav-icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">${icons[k]||icons.overview}</svg>`;
 function setMenu(open){$('.sidebar').classList.toggle('nav-open',open);$('#menutoggle').setAttribute('aria-expanded',String(open));}
 function dateCell(v){if(!v)return '—';const d=new Date(v);if(Number.isNaN(d.getTime()))return esc(v);return `<span class="date-cell" title="${esc(v)}">${esc(d.toLocaleDateString('ru-RU',{timeZone:'UTC'}))}<small>${esc(d.toLocaleTimeString('ru-RU',{timeZone:'UTC',hour:'2-digit',minute:'2-digit',second:'2-digit'}))} UTC</small></span>`;}
-async function api(path,method='GET',data){let r=await fetch('/api/'+path,{method,headers:{'Content-Type':'application/json','X-CSRF-Token':csrf},body:data===undefined?undefined:JSON.stringify(data)});if(!r.ok){let e=await r.json().catch(()=>({detail:r.statusText}));throw Error(typeof e.detail==='string'?e.detail:JSON.stringify(e.detail));}return r.json();}
+async function api(path,method='GET',data){
+  const controller=new AbortController(), timer=setTimeout(()=>controller.abort(),method==='GET'?30000:180000);
+  try{
+    const r=await fetch('/api/'+path,{method,signal:controller.signal,headers:{'Content-Type':'application/json','X-CSRF-Token':csrf},body:data===undefined?undefined:JSON.stringify(data)});
+    if(!r.ok){const e=await r.json().catch(()=>({detail:r.statusText}));const error=Error(typeof e.detail==='string'?e.detail:JSON.stringify(e.detail));error.status=r.status;throw error;}
+    return await r.json();
+  }catch(e){if(e.name==='AbortError')throw Error(method==='GET'?'Сервер не ответил за 30 секунд. Проверьте доступность.':'Время ожидания истекло. Операция могла завершиться на сервере; проверьте состояние перед повтором.');throw e;}
+  finally{clearTimeout(timer);}
+}
 function notice(s='',bad=false){$('#notice').textContent=s;$('#notice').className=bad?'error':'';}
 async function action(fn){try{await fn();}catch(e){notice(e.message,true);}}
 async function reload(){S=await api('state');render();}
@@ -74,15 +82,25 @@ function loginScreen(){
     <form id="login"><label for="login-user">Имя пользователя<input id="login-user" name="username" type="text" autocomplete="username" placeholder="admin" required maxlength="200"></label>
     <label for="login-password">Пароль<span class="login-password-wrap"><input id="login-password" name="password" type="password" autocomplete="current-password" placeholder="Введите пароль" required><button type="button" class="password-toggle" id="password-toggle" aria-label="Показать пароль" aria-pressed="false"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M2 12s3.5-6 10-6 10 6 10 6-3.5 6-10 6S2 12 2 12Z"/><circle cx="12" cy="12" r="2.5"/></svg></button></span></label>
     <p id="login-error" class="login-error" role="alert" hidden></p><button id="login-submit" class="login-submit" type="submit">Войти</button></form>
-    <div class="login-foot"><span class="local-dot" aria-hidden="true"></span><span>Панель администратора</span><span class="login-version">v1.0.1</span></div></section></div>`;
+    <div class="login-foot"><span class="local-dot" aria-hidden="true"></span><span>Панель администратора</span><span class="login-version">v1.0.2</span></div></section></div>`;
   const form=$('#login'), sso=$('#sso-section');
   api('auth/public').then(v=>{if(form.isConnected&&v.oidc)sso.hidden=false;}).catch(()=>{});
   $('#password-toggle').onclick=()=>{const p=$('#login-password'),b=$('#password-toggle'),show=p.type==='password';p.type=show?'text':'password';b.setAttribute('aria-pressed',String(show));b.setAttribute('aria-label',show?'Скрыть пароль':'Показать пароль');};
   form.onsubmit=async e=>{e.preventDefault();const button=$('#login-submit'),error=$('#login-error');if(button.disabled)return;button.disabled=true;button.textContent='Вход…';error.hidden=true;try{const r=await api('login','POST',Object.fromEntries(new FormData(form)));csrf=r.csrf;page='overview';await reload();}catch(e){if(form.isConnected){error.textContent=e.message==='Invalid credentials'?'Неверное имя пользователя или пароль.':e.message;error.hidden=false;}}finally{button.disabled=false;button.textContent='Войти';}};
 }
-window.addEventListener('DOMContentLoaded',async()=>{try{csrf=(await api('session')).csrf;await reload();}catch(e){loginScreen();}});
+async function boot(){
+  try{await reload();}
+  catch(e){
+    if(e.status===401){loginScreen();return;}
+    csrf=''; document.body.classList.remove('auth-pending'); document.body.classList.add('auth-guest');
+    $('#content').innerHTML='<div class="login-shell"><section class="login-card"><h1>Сервер недоступен</h1><p class="login-error">'+esc(e.message)+'</p><button id="retry-boot" type="button">Повторить подключение</button></section></div>';
+    $('#retry-boot').onclick=()=>{ $('#retry-boot').disabled=true; boot(); };
+  }
+}
+window.addEventListener('DOMContentLoaded',boot);
 
-setInterval(async()=>{if(!csrf||$('#modal').open||sourceBusy||['auth','users','history'].includes(page))return;try{let r=await api('dirty');if(r.dirty!==S.dirty||r.active!==S.active){await reload();}}catch(e){/* manual refresh remains available */}},15000);
+let dirtyPolling=false;
+setInterval(async()=>{if(dirtyPolling||!csrf||$('#modal').open||sourceBusy||['auth','users','history'].includes(page))return;dirtyPolling=true;try{let r=await api('dirty');if(r.dirty!==S.dirty||r.active!==S.active){await reload();}}catch(e){if(e.status===401)loginScreen();else notice(e.message,true);}finally{dirtyPolling=false;}},15000);
 
 function sourceStatus(x){return x.error?'<span title="'+esc(x.error)+'">'+pill(x.sha256?'Ошибка · кеш сохранён':'Ошибка загрузки',x.sha256?'status-warning':'error')+'</span>':pill(x.sha256?'Готов':'Не загружен',x.sha256?'online':'status-pending');}
 function assigned(src,d){const a=[src,...JSON.parse(src.assignments||'[]')].filter(x=>x.scope==='global'||(x.scope==='group'&&x.scope_id===d.group_id)||(x.scope==='device'&&x.scope_id===d.id));const rank={global:0,group:1,device:2};return a.sort((a,b)=>rank[b.scope]-rank[a.scope])[0];}

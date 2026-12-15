@@ -109,20 +109,27 @@ def throttle(req):
 def resolve(req):
     raw=req.cookies.get('mm_session','')
     if not re.fullmatch(r'[A-Za-z0-9_-]{43}',raw): return None
-    with m.db(True) as c:
+    # Validation is read-only. Only refresh the activity timestamp occasionally.
+    with m.db() as c:
         s=m.one(c,"SELECT s.*,u.username,u.name,u.enabled,COALESCE(p.picture,'') AS picture FROM auth_sessions s JOIN auth_users u ON u.id=s.user_id LEFT JOIN auth_profiles p ON p.user_id=u.id WHERE s.id=?",(digest(raw),))
         if not s:return None
-        cfg=settings(c); t=time.time()
-        if s['user_id'].startswith('oidc:'):
-            try:
-                if not cfg['enabled']:raise ValueError('OIDC disabled')
-                validate_transport(cfg)
-            except ValueError:
-                c.execute('DELETE FROM auth_sessions WHERE id=?',(s['id'],));return None
-        if not s['enabled'] or t-s['created']>=cfg['lifetime'] or t-s['seen']>=cfg['idle']:
-            c.execute('DELETE FROM auth_sessions WHERE id=?',(s['id'],)); return None
-        if t-s['seen']>=30:c.execute('UPDATE auth_sessions SET seen=? WHERE id=?',(t,s['id']))
-        return s
+        cfg=settings(c)
+    t=time.time()
+    valid=bool(s['enabled']) and t-s['created']<cfg['lifetime'] and t-s['seen']<cfg['idle']
+    if valid and s['user_id'].startswith('oidc:'):
+        try:
+            if not cfg['enabled']:raise ValueError('OIDC disabled')
+            validate_transport(cfg)
+        except ValueError:valid=False
+    if not valid or t-s['seen']>=30:
+        try:
+            with m.db(True,timeout=0.1) as c:
+                # A concurrent revoke or credential rotation must not resurrect a session.
+                if not valid:c.execute('DELETE FROM auth_sessions WHERE id=? AND seen=?',(s['id'],s['seen']))
+                else:c.execute('UPDATE auth_sessions SET seen=? WHERE id=? AND seen=?',(t,s['id'],s['seen']))
+        except m.sqlite3.OperationalError as exc:
+            if not m.db_busy(exc):raise
+    return s if valid else None
 
 def csrf_matches(req,s):
     return hmac.compare_digest(req.headers.get('x-csrf-token','').encode(),s['csrf'].encode())

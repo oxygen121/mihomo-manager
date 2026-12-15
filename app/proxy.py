@@ -35,15 +35,15 @@ async def probe(d,node,known=None):
         r=await m.call(d,'GET',path+'/delay?url='+TEST_URL+'&timeout=5000'); delay=monitor.numeric(r.get('delay'))
         if not delay: delay=None
     except Exception: delay=None
-    with m.db(True) as c:
+    def save(c):
         c.execute('DELETE FROM proxy_samples WHERE device=? AND node=?',(d['id'],node))
         c.execute('INSERT OR REPLACE INTO proxy_samples VALUES(?,?,?,?)',(d['id'],node,int(time.time()),delay))
+    await asyncio.to_thread(m.db_work,True,save)
     return delay
 
 async def sample_targets():
     # Only configured standalone targets, never switch them. Skip disabled/maintenance devices.
-    with m.db() as c:
-        ds=m.rows(c,"SELECT d.* FROM devices d LEFT JOIN monitor_devices o ON o.id=d.id WHERE d.api_url<>'' AND coalesce(o.enabled,1)=1 AND coalesce(o.maintenance,0)=0")
+    ds=await asyncio.to_thread(m.db_work,False,lambda c:m.rows(c,"SELECT d.* FROM devices d LEFT JOIN monitor_devices o ON o.id=d.id WHERE d.api_url<>'' AND coalesce(o.enabled,1)=1 AND coalesce(o.maintenance,0)=0"))
     sem=asyncio.Semaphore(5)
     async def run(d):
         async with sem:
@@ -64,7 +64,7 @@ async def loop():
     while True:
         try:
             await sample_targets()
-            with m.db(True) as c: c.execute('DELETE FROM proxy_samples WHERE ts<?',(int(time.time())-600,))
+            await asyncio.to_thread(m.db_work,True,lambda c:c.execute('DELETE FROM proxy_samples WHERE ts<?',(int(time.time())-600,)))
         except asyncio.CancelledError: raise
         except Exception:
             import logging; logging.getLogger(__name__).exception('Proxy cycle failed')
@@ -72,15 +72,15 @@ async def loop():
 
 @m.app.get('/api/proxy/connections/{id}')
 async def connections(id:str,_=Depends(m.admin)):
-    d=device(id); r=await m.call(d,'GET','/connections'); return {'connections':r.get('connections',[])[:2000]}
+    d=await asyncio.to_thread(device,id); r=await m.call(d,'GET','/connections'); return {'connections':r.get('connections',[])[:2000]}
 
 class Close(BaseModel):
     ids:list[str]=Field(min_length=1,max_length=100)
 @m.app.post('/api/proxy/connections/{id}/close')
 async def close(id:str,x:Close,_=Depends(m.admin)):
-    d=device(id); result=[]
+    d=await asyncio.to_thread(device,id); result=[]
     for i in x.ids:
         try: await m.call(d,'DELETE','/connections/'+segment(i)); result.append({'id':i,'ok':True})
         except Exception as e: result.append({'id':i,'ok':False,'error':m.api_error(e)})
-    with m.db(True) as c: m.audit(c,'connections.close',f'{id}: {sum(r["ok"] for r in result)}/{len(result)}')
+    await asyncio.to_thread(m.db_work,True,lambda c:m.audit(c,'connections.close',f'{id}: {sum(r["ok"] for r in result)}/{len(result)}'))
     return result

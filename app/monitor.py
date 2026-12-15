@@ -72,10 +72,15 @@ async def poll(d,cfg):
         result={'state':'online','failures':0,'checked':m.now(),'latency':latency,'version':str(v.get('version','?')),'providers':providers,'groups':groups,'targets':targets,'targets_known':isinstance(proxies.get('proxies'),dict),'mode':config.get('mode'),'connections':len(conn['connections']) if isinstance(conn.get('connections'),list) else None,'memory':numeric(conn.get('memory')),'download':rates[0],'upload':rates[1],'totals':totals,'monotonic':time.monotonic(),'ts':ts}
     except Exception as e:
         n=old.get('failures',0)+1; result={'state':'offline' if n>=cfg['failures'] else 'warning','failures':n,'checked':m.now(),'error':m.api_error(e),'ts':ts}
+    if await asyncio.to_thread(store_poll,id,old,result,ts):
+        LIVE[id]=result
+        m.STATUS[id]={**result,'state':'online' if result['state']=='online' else 'error'}
+
+def store_poll(id,old,result,ts):
     with m.db(True) as c:
-        if not m.one(c,'SELECT id FROM devices WHERE id=?',(id,)): return
+        if not m.one(c,'SELECT id FROM devices WHERE id=?',(id,)): return False
         opts=m.one(c,'SELECT * FROM monitor_devices WHERE id=?',(id,)) or {}
-        if not opts.get('enabled',1): return
+        if not opts.get('enabled',1): return False
         if not opts.get('maintenance'):
             if result['state']!=old.get('state') and (result['state']=='offline' or old.get('state') in ('offline','warning') and result['state']=='online'):
                 event(c,id,'availability','error' if result['state']=='offline' else 'recovery',result['state'])
@@ -83,8 +88,7 @@ async def poll(d,cfg):
                 prev=old.get('groups',{}).get(k,{}).get('now')
                 if prev and prev!=g['now']: event(c,id,'proxy','info',f"{k}: {prev} → {g['now']}")
         c.execute('INSERT OR REPLACE INTO monitor_samples VALUES(?,?,?,?,?,?,?,?)',(id,ts,int(result['state']=='online'),*(result.get(k) for k in ('latency','connections','memory','download','upload'))))
-    LIVE[id]=result
-    m.STATUS[id]={**result,'state':'online' if result['state']=='online' else 'error'}
+    return True
 
 def cleanup(c,cfg):
     now=int(time.time()); cutoff=now-now%300
@@ -99,17 +103,15 @@ async def loop():
     try:
         while True:
             try:
-                with m.db() as c:
-                    cfg=settings(c); ds=m.rows(c,"SELECT d.* FROM devices d LEFT JOIN monitor_devices o ON o.id=d.id WHERE d.api_url<>'' AND coalesce(o.enabled,1)=1")
+                cfg,ds=await asyncio.to_thread(m.db_work,False,lambda c:(settings(c),m.rows(c,"SELECT d.* FROM devices d LEFT JOIN monitor_devices o ON o.id=d.id WHERE d.api_url<>'' AND coalesce(o.enabled,1)=1")))
                 await streams.reconcile(ds if cfg['websocket'] else [])
                 ids={d['id'] for d in ds}
                 for id in list(LIVE):
                     if id not in ids: LIVE.pop(id,None); m.STATUS.pop(id,None)
                 await asyncio.gather(*(poll(d,cfg) for d in ds))
-                with m.db(True) as c:
-                    record_summary(c)
+                await asyncio.to_thread(m.db_work,True,record_summary)
                 if time.monotonic()-last>300 or not last:
-                    with m.db(True) as c: cleanup(c,cfg)
+                    await asyncio.to_thread(m.db_work,True,lambda c:cleanup(c,cfg))
                     last=time.monotonic()
                 await asyncio.sleep(cfg['interval'])
             except asyncio.CancelledError: raise
@@ -218,8 +220,7 @@ class Delay(BaseModel):
     proxy:str=Field(min_length=1,max_length=512)
 @m.app.post('/api/monitor/devices/{id}/delay')
 async def delay(id:str,x:Delay,_=Depends(m.admin)):
-    with m.db() as c:
-        d=m.one(c,'SELECT * FROM devices WHERE id=?',(id,))
+    d=await asyncio.to_thread(m.db_work,False,lambda c:m.one(c,'SELECT * FROM devices WHERE id=?',(id,)))
     if not d or not d['api_url']: m.fail('API not configured',404)
     from . import proxy
     return {'delay':await proxy.probe(d,x.proxy)}

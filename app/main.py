@@ -74,15 +74,22 @@ def token(id, c=None):
     return hmac.new(KEY.encode(),('provider:'+id+(':'+nonce if nonce else '')).encode(),hashlib.sha256).hexdigest()
 def sign(s): return hmac.new(KEY.encode(),('session:'+s).encode(),hashlib.sha256).hexdigest()
 @contextmanager
-def db(write=False):
-    c=sqlite3.connect(DATA/'manager.db', timeout=10); c.row_factory=sqlite3.Row
-    c.execute('PRAGMA trusted_schema=OFF'); c.execute('PRAGMA foreign_keys=ON'); c.execute('PRAGMA busy_timeout=10000')
+def db(write=False, timeout=10):
+    c=sqlite3.connect(DATA/'manager.db', timeout=timeout); c.row_factory=sqlite3.Row
+    c.execute('PRAGMA trusted_schema=OFF'); c.execute('PRAGMA foreign_keys=ON'); c.execute(f'PRAGMA busy_timeout={int(timeout*1000)}')
     try:
         c.execute('BEGIN IMMEDIATE' if write else 'BEGIN')
         yield c
         c.commit()
     except: c.rollback(); raise
     finally: c.close()
+def db_busy(exc):
+    return isinstance(exc, sqlite3.OperationalError) and ((getattr(exc, 'sqlite_errorcode', 0) & 255) in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED) or 'database is locked' in str(exc).lower())
+
+def db_work(write, fn):
+    with db(write) as c:
+        return fn(c)
+
 def rows(c,q,p=()): return [dict(x) for x in c.execute(q,p)]
 def one(c,q,p=()):
     r=c.execute(q,p).fetchone(); return dict(r) if r else None
@@ -94,7 +101,11 @@ def init():
     if POLL<15: raise RuntimeError('POLL_INTERVAL must be >=15')
     DATA.mkdir(parents=True,exist_ok=True)
     with closing(sqlite3.connect(DATA/'manager.db')) as c:
-        c.execute('PRAGMA journal_mode=WAL')
+        from .storage import journal_mode
+        mode = journal_mode(DATA)
+        actual = c.execute('PRAGMA journal_mode=' + mode).fetchone()[0].upper()
+        if actual != mode:
+            raise RuntimeError('Could not set requested SQLite journal mode')
     os.chmod(DATA/'manager.db',0o600)
     with db() as c:
         c.executescript('''
@@ -338,7 +349,7 @@ async def lifespan(app):
     finally:
         for task in tasks: task.cancel()
         await asyncio.gather(*tasks,return_exceptions=True)
-app=FastAPI(title='Mihomo Manager',version='1.0.1',lifespan=lifespan,docs_url=None,redoc_url=None,openapi_url=None)
+app=FastAPI(title='Mihomo Manager',version='1.0.2',lifespan=lifespan,docs_url=None,redoc_url=None,openapi_url=None)
 app.mount('/static',StaticFiles(directory=Path(__file__).parent/'static'),name='static')
 @app.exception_handler(sqlite3.IntegrityError)
 async def integrity(request,exc): return JSONResponse({'detail':'Duplicate entry or item is in use'},409)
@@ -346,14 +357,28 @@ async def integrity(request,exc): return JSONResponse({'detail':'Duplicate entry
 async def browser_auth_error(request,exc):
     if request.scope['path'].startswith('/auth/oidc/') and 'text/html' in request.headers.get('accept',''):
         detail=escape(str(exc.detail))
-        return HTMLResponse('<!doctype html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Ошибка SSO · Mihomo Manager</title><link rel="stylesheet" href="/static/style.css?v=1.0.1"></head><body class="auth-guest"><div class="login-shell"><section class="login-card"><div class="login-brand"><span class="logo">M</span><strong>Mihomo Manager</strong></div><h1>Не удалось войти</h1><p class="login-error">'+detail+'</p><p class="login-intro">Вернитесь на страницу входа и повторите авторизацию. При необходимости используйте локального администратора.</p><a class="login-sso" href="/">Вернуться к входу</a></section></div></body></html>',status_code=exc.status_code)
+        return HTMLResponse('<!doctype html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Ошибка SSO · Mihomo Manager</title><link rel="stylesheet" href="/static/style.css?v=1.0.2"></head><body class="auth-guest"><div class="login-shell"><section class="login-card"><div class="login-brand"><span class="logo">M</span><strong>Mihomo Manager</strong></div><h1>Не удалось войти</h1><p class="login-error">'+detail+'</p><p class="login-intro">Вернитесь на страницу входа и повторите авторизацию. При необходимости используйте локального администратора.</p><a class="login-sso" href="/">Вернуться к входу</a></section></div></body></html>',status_code=exc.status_code)
     return await http_exception_handler(request,exc)
 @app.get('/')
 def index(): return FileResponse(Path(__file__).parent/'static/index.html')
-@app.get('/healthz')
-def health():
-    with db() as c: c.execute('SELECT 1')
+@app.get('/livez')
+async def live():
     return {'status':'ok'}
+
+@app.get('/healthz')
+@app.get('/readyz')
+def health():
+    try:
+        with db(timeout=1) as c: c.execute('SELECT count(*) FROM sqlite_master').fetchone()
+    except (sqlite3.Error, OSError):
+        return JSONResponse({'status':'not ready'},503)
+    return {'status':'ok'}
+
+@app.exception_handler(sqlite3.OperationalError)
+async def sqlite_error(request, exc):
+    if db_busy(exc):
+        return JSONResponse({'detail':'Database busy; retry later'},503,headers={'Retry-After':'2'})
+    raise exc
 @app.post('/api/login')
 def login(x:Login,request:Request):
     if not auth.login_origin_allowed(request):fail('Invalid login origin',403)
@@ -503,9 +528,13 @@ def provider(id:str,policy:str,ext:str,request:Request):
     # A matching ETag is evidence of a client-reported cached representation, not application.
     # Wildcard-only requests cannot establish which representation is cached.
     if not unchanged or matches:
-        with db(True) as c:
-            if one(c,'SELECT id FROM devices WHERE id=?',(id,)) and release81.device_revision_id(c,id)==revision:
-                monitor.receipt(c,id,p,fmt,revision,digest)
+        # Receipt is observational: do not stall provider delivery behind publication.
+        try:
+            with db(True, timeout=0.1) as c:
+                if one(c,'SELECT id FROM devices WHERE id=?',(id,)) and release81.device_revision_id(c,id)==revision:
+                    monitor.receipt(c,id,p,fmt,revision,digest)
+        except sqlite3.OperationalError as exc:
+            if not db_busy(exc): raise
     headers={'Cache-Control':'private, no-cache','ETag':etag,'Vary':'Authorization','X-Rule-Revision':str(revision),'X-Content-SHA256':digest}
     if unchanged: return Response(status_code=304,headers=headers)
     return Response(content,media_type={'yaml':'application/yaml','text':'text/plain','mrs':'application/octet-stream'}[fmt],headers=headers)
@@ -541,7 +570,7 @@ def config(id:str,_=Depends(admin)):
     return {'yaml':yaml.safe_dump({'rule-providers':providers,'rules':rules},sort_keys=False,allow_unicode=True)}
 @app.post('/api/devices/{id}/refresh')
 async def refresh(id:str,_=Depends(admin)):
-    with db() as c: d=one(c,'SELECT * FROM devices WHERE id=?',(id,)); a=release81.device_revision(c,id)
+    d,a=await asyncio.to_thread(db_work,False,lambda c:(one(c,'SELECT * FROM devices WHERE id=?',(id,)),release81.device_revision(c,id)))
     if not d: fail('Device not found',404)
     if not d['api_url']: fail('API not configured')
     if not a or id not in json.loads(a['snapshot'])['sets']: fail('Publish first')
@@ -550,9 +579,9 @@ async def refresh(id:str,_=Depends(admin)):
     for p in (k for k in active_sets if not k.startswith('IP-') or d['rule_format']=='mrs' or active_sets[k]):
         try: await call(d,'PUT','/providers/rules/central-'+provider_slug(p)); results[p]='ok'
         except Exception as e: results[p]=api_error(e)
-    with db() as c: cfg=monitor.settings(c)
+    cfg=await asyncio.to_thread(db_work,False,monitor.settings)
     await monitor.poll(d,cfg)
-    with db(True) as c: audit(c,'device.refresh',f'{id}: {results}')
+    await asyncio.to_thread(db_work,True,lambda c:audit(c,'device.refresh',f'{id}: {results}'))
     return {'results':results,'revision_requested':a['id']}
 @app.get('/api/devices/{id}/lookup')
 def lookup(id:str,domain:str,_=Depends(admin)):
@@ -911,7 +940,11 @@ class SecurityMiddleware:
             return await rejected(scope, receive_checked, send_secured)
         # Deny by default for all administrative routes, including future endpoints.
         if path.startswith('/api/') and path not in ('/api/login', '/api/auth/public'):
-            request.state.auth_session = await asyncio.to_thread(auth.resolve, request)
+            try:
+                request.state.auth_session = await asyncio.to_thread(auth.resolve, request)
+            except sqlite3.OperationalError as exc:
+                if not db_busy(exc): raise
+                return await JSONResponse({'detail':'Database busy; retry later'},503,headers={'Retry-After':'2'})(scope, receive_checked, send_secured)
             if not request.state.auth_session:
                 return await JSONResponse({'detail': 'Authentication required'}, 401)(scope, receive_checked, send_secured)
             if request.method not in ('GET', 'HEAD') and not auth.csrf_matches(request, request.state.auth_session):

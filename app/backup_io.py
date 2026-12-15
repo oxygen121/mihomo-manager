@@ -23,6 +23,7 @@ def snapshot(data):
     try:
         with closing(sqlite3.connect(data/'manager.db')) as src, closing(sqlite3.connect(path)) as dst:
             src.backup(dst)
+            dst.execute('PRAGMA journal_mode=DELETE')
         return path
     except BaseException:
         path.unlink(missing_ok=True); raise
