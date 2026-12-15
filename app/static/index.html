@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#101827">
+  <title>Mihomo Manager</title>
+  <link rel="stylesheet" href="/static/style.css?v=1.0.0">
+</head>
+<body class="auth-pending">
+  <aside class="sidebar" aria-label="Боковая панель">
+    <div class="brand"><span class="logo" aria-hidden="true">M</span><div>Mihomo Manager<small>CONTROL PLANE <span>v1.0.0</span></small></div></div>
+    <button id="menutoggle" class="ghost menu-toggle" type="button" aria-controls="nav" aria-expanded="false" hidden>Меню <span aria-hidden="true">☰</span></button>
+    <nav id="nav" aria-label="Основная навигация"></nav>
+    <div class="asidefoot"><span class="local-dot"></span><div>Локальный экземпляр<small>SQLite · v1.0.0</small></div></div>
+  </aside>
+  <main id="main">
+    <header class="page-header"><div><div class="eyebrow">ПАНЕЛЬ УПРАВЛЕНИЯ</div><h1 id="title">Обзор</h1><p id="subtitle" class="subtitle"></p></div><span id="authprofile" class="auth-profile"></span><button id="logout" class="ghost" hidden>Выйти</button></header>
+    <div id="notice" role="status" aria-live="polite"></div>
+    <section id="content" aria-label="Содержимое страницы"><div class="auth-loading" role="status">Проверка сессии…</div></section>
+  </main>
+  <dialog id="modal" aria-labelledby="modaltitle"><form id="modalform"><div id="modalbody"></div><footer><button type="button" class="ghost" id="cancel">Отмена</button><button type="submit" id="save">Сохранить</button></footer></form></dialog>
+  <script src="/static/app.js?v=1.0.0"></script>
+  <script src="/static/monitor.js?v=1.0.0"></script>
+  <script src="/static/proxy.js?v=1.0.0"></script>
+  <script src="/static/release8.js?v=1.0.0"></script>
+  <script src="/static/release81.js?v=1.0.0"></script>
+  <script src="/static/release83.js?v=1.0.0"></script>
+  <script src="/static/auth.js?v=1.0.0"></script>
+  <script src="/static/release97.js?v=1.0.0"></script>
+</body>
+</html>

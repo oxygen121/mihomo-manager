@@ -1,0 +1,193 @@
+zabbix_export:
+  version: '7.0'
+  template_groups:
+  - uuid: 4bbf7c0f20aa47da9759d74ead56aa1d
+    name: Templates/Applications
+  templates:
+  - uuid: 95901a1c5a664ae1bc9fa9851d9888d8
+    template: Mihomo Manager HTTP
+    name: Mihomo Manager HTTP
+    groups:
+    - name: Templates/Applications
+    macros:
+    - macro: '{$MIHOMO.URL}'
+      value: https://mihomo.example.com
+    - macro: '{$MIHOMO.TOKEN}'
+      type: SECRET_TEXT
+      value: ''
+    items:
+    - uuid: c55d908cf758483cabc9e5367e6a5436
+      name: Mihomo monitoring JSON
+      type: HTTP_AGENT
+      key: mihomo.monitor.raw
+      delay: 30s
+      history: '0'
+      value_type: TEXT
+      url: '{$MIHOMO.URL}/monitoring/zabbix'
+      headers:
+      - name: Authorization
+        value: Bearer {$MIHOMO.TOKEN}
+      verify_peer: 'YES'
+      verify_host: 'YES'
+      follow_redirects: 'NO'
+    discovery_rules:
+    - uuid: 6c0162cf00454ac0b00b7dcf1bb820a4
+      name: Mihomo device discovery
+      type: DEPENDENT
+      key: mihomo.device.discovery
+      delay: '0'
+      master_item: &id001
+        key: mihomo.monitor.raw
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.discovery
+      item_prototypes:
+      - uuid: 2e503b1ffee140378df0a1651503286d
+        name: '{#DEVICENAME}: API up'
+        type: DEPENDENT
+        key: mihomo.up[{#DEVICEID}]
+        delay: '0'
+        value_type: UNSIGNED
+        master_item: *id001
+        preprocessing:
+        - type: JSONPATH
+          parameters:
+          - $.devices["{#DEVICEID}"].up
+        - type: JAVASCRIPT
+          parameters:
+          - if (value === "null" || value === "") { throw "No measurement"; } return
+            value;
+          error_handler: DISCARD_VALUE
+      - uuid: d6f68ac234584fff84a9f04397c2211b
+        name: '{#DEVICENAME}: Maintenance'
+        type: DEPENDENT
+        key: mihomo.maintenance[{#DEVICEID}]
+        delay: '0'
+        value_type: UNSIGNED
+        master_item: *id001
+        preprocessing:
+        - type: JSONPATH
+          parameters:
+          - $.devices["{#DEVICEID}"].maintenance
+        - type: JAVASCRIPT
+          parameters:
+          - if (value === "null" || value === "") { throw "No measurement"; } return
+            value;
+          error_handler: DISCARD_VALUE
+      - uuid: 78678a307e2e447fb93d44d56b31a597
+        name: '{#DEVICENAME}: Connections'
+        type: DEPENDENT
+        key: mihomo.connections[{#DEVICEID}]
+        delay: '0'
+        value_type: UNSIGNED
+        master_item: *id001
+        preprocessing:
+        - type: JSONPATH
+          parameters:
+          - $.devices["{#DEVICEID}"].connections
+        - type: JAVASCRIPT
+          parameters:
+          - if (value === "null" || value === "") { throw "No measurement"; } return
+            value;
+          error_handler: DISCARD_VALUE
+      - uuid: adeaf18ed4bb4cf8a9f3c62a1baa76dc
+        name: '{#DEVICENAME}: Memory'
+        type: DEPENDENT
+        key: mihomo.memory[{#DEVICEID}]
+        delay: '0'
+        value_type: UNSIGNED
+        master_item: *id001
+        preprocessing:
+        - type: JSONPATH
+          parameters:
+          - $.devices["{#DEVICEID}"].memory
+        - type: JAVASCRIPT
+          parameters:
+          - if (value === "null" || value === "") { throw "No measurement"; } return
+            value;
+          error_handler: DISCARD_VALUE
+        units: B
+      - uuid: aea4a22f386f4109b664524bc7b073fd
+        name: '{#DEVICENAME}: Download'
+        type: DEPENDENT
+        key: mihomo.download[{#DEVICEID}]
+        delay: '0'
+        value_type: FLOAT
+        master_item: *id001
+        preprocessing:
+        - type: JSONPATH
+          parameters:
+          - $.devices["{#DEVICEID}"].download
+        - type: JAVASCRIPT
+          parameters:
+          - if (value === "null" || value === "") { throw "No measurement"; } return
+            value;
+          error_handler: DISCARD_VALUE
+        units: Bps
+      - uuid: f3ed253cfa9f459397a43cad07b5baa8
+        name: '{#DEVICENAME}: Upload'
+        type: DEPENDENT
+        key: mihomo.upload[{#DEVICEID}]
+        delay: '0'
+        value_type: FLOAT
+        master_item: *id001
+        preprocessing:
+        - type: JSONPATH
+          parameters:
+          - $.devices["{#DEVICEID}"].upload
+        - type: JAVASCRIPT
+          parameters:
+          - if (value === "null" || value === "") { throw "No measurement"; } return
+            value;
+          error_handler: DISCARD_VALUE
+        units: Bps
+      - uuid: 31b1a0f0571344478f8bff9791204f7e
+        name: '{#DEVICENAME}: API latency'
+        type: DEPENDENT
+        key: mihomo.latency[{#DEVICEID}]
+        delay: '0'
+        value_type: FLOAT
+        master_item: *id001
+        preprocessing:
+        - type: JSONPATH
+          parameters:
+          - $.devices["{#DEVICEID}"].latency
+        - type: JAVASCRIPT
+          parameters:
+          - if (value === "null" || value === "") { throw "No measurement"; } return
+            value;
+          error_handler: DISCARD_VALUE
+        units: s
+      - uuid: 1ea0f9ac32d04428a7c5d1de7577d18d
+        name: '{#DEVICENAME}: Expected providers'
+        type: DEPENDENT
+        key: mihomo.providers_expected[{#DEVICEID}]
+        delay: '0'
+        value_type: UNSIGNED
+        master_item: *id001
+        preprocessing:
+        - type: JSONPATH
+          parameters:
+          - $.devices["{#DEVICEID}"].providers_expected
+        - type: JAVASCRIPT
+          parameters:
+          - if (value === "null" || value === "") { throw "No measurement"; } return
+            value;
+          error_handler: DISCARD_VALUE
+      - uuid: d53752c1296f47849acef01e77e9b9f3
+        name: '{#DEVICENAME}: Consistent providers'
+        type: DEPENDENT
+        key: mihomo.providers_consistent[{#DEVICEID}]
+        delay: '0'
+        value_type: UNSIGNED
+        master_item: *id001
+        preprocessing:
+        - type: JSONPATH
+          parameters:
+          - $.devices["{#DEVICEID}"].providers_consistent
+        - type: JAVASCRIPT
+          parameters:
+          - if (value === "null" || value === "") { throw "No measurement"; } return
+            value;
+          error_handler: DISCARD_VALUE
