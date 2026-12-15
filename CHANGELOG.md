@@ -1,3 +1,11 @@
+## v1.0.1 — HTTP / ASGI stability
+
+- Заменён BaseHTTPMiddleware на Pure ASGI middleware; штатное завершение запроса при отключении клиента без RuntimeError: No response returned.
+- Обработка ClientDisconnect при прерванной потоковой загрузке backup, сохранение очистки временных файлов и освобождения блокировки.
+- Сохранены авторизация, CSRF, CSP/HSTS, ограничения тела и заголовков, Bearer и ETag при раздаче провайдеров. Заголовки безопасности применяются также к ранним отказам middleware.
+- Добавлены четыре регрессионных теста. Исправление прошло 103 из 103 тестов внутри Docker, pip check, pip-audit и сборку образа в GitHub Actions (run 49631565978).
+- Схема SQLite, токены, OIDC, существующие URL провайдеров и правила не изменены. Перед обновлением сохраните .env и backup. Не удаляйте volume.
+
 ## v1.0.0 — backup, migration and deployment
 
 - Сжатые потоковые загрузки `.db.gz`, совместимость с `.db`, configurable restore limit, защита от чрезмерной распаковки.

@@ -98,7 +98,7 @@ Open [http://127.0.0.1:8080](http://127.0.0.1:8080) and sign in with the local c
 The tagged release workflow publishes the image to GitHub Container Registry:
 
 ```bash
-docker pull ghcr.io/oxygen121/mihomo-manager:v1.0.0
+docker pull ghcr.io/oxygen121/mihomo-manager:v1.0.1
 ```
 
 To use this image instead of a local build, set the service's `image` in `compose.yaml` to the GHCR reference above and start with `docker compose up -d --no-build`. Package access follows GitHub's registry permissions.
@@ -158,7 +158,7 @@ python -m pip check
 python -m unittest discover -s tests -v
 ```
 
-CI also checks Python dependencies with pip-audit, builds the Docker image and runs the test suite inside the image with the real compiler. The v1.0.0 release workflow completed successfully. These checks do not replace a deployment-specific integration test, load test or independent security review.
+CI also checks Python dependencies with pip-audit, builds the Docker image and runs the test suite inside the image with the real compiler. The HTTP disconnect fix passed all 103 tests inside Docker ([CI run](https://github.com/oxygen121/mihomo-manager/actions/runs/49631565978)). The v1.0.1 versioned container is published by the tagged release workflow after its checks succeed. These checks do not replace a deployment-specific integration test, load test or independent security review.
 
 ## Scope and license
 

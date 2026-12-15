@@ -74,7 +74,7 @@ function loginScreen(){
     <form id="login"><label for="login-user">Имя пользователя<input id="login-user" name="username" type="text" autocomplete="username" placeholder="admin" required maxlength="200"></label>
     <label for="login-password">Пароль<span class="login-password-wrap"><input id="login-password" name="password" type="password" autocomplete="current-password" placeholder="Введите пароль" required><button type="button" class="password-toggle" id="password-toggle" aria-label="Показать пароль" aria-pressed="false"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M2 12s3.5-6 10-6 10 6 10 6-3.5 6-10 6S2 12 2 12Z"/><circle cx="12" cy="12" r="2.5"/></svg></button></span></label>
     <p id="login-error" class="login-error" role="alert" hidden></p><button id="login-submit" class="login-submit" type="submit">Войти</button></form>
-    <div class="login-foot"><span class="local-dot" aria-hidden="true"></span><span>Панель администратора</span><span class="login-version">v1.0.0</span></div></section></div>`;
+    <div class="login-foot"><span class="local-dot" aria-hidden="true"></span><span>Панель администратора</span><span class="login-version">v1.0.1</span></div></section></div>`;
   const form=$('#login'), sso=$('#sso-section');
   api('auth/public').then(v=>{if(form.isConnected&&v.oidc)sso.hidden=false;}).catch(()=>{});
   $('#password-toggle').onclick=()=>{const p=$('#login-password'),b=$('#password-toggle'),show=p.type==='password';p.type=show?'text':'password';b.setAttribute('aria-pressed',String(show));b.setAttribute('aria-label',show?'Скрыть пароль':'Показать пароль');};

@@ -1,6 +1,6 @@
 services:
   manager:
-    image: mihomo-manager:1.0.0
+    image: mihomo-manager:1.0.1
     build: .
     restart: unless-stopped
     env_file: .env

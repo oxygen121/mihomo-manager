@@ -338,7 +338,7 @@ async def lifespan(app):
     finally:
         for task in tasks: task.cancel()
         await asyncio.gather(*tasks,return_exceptions=True)
-app=FastAPI(title='Mihomo Manager',version='1.0.0',lifespan=lifespan,docs_url=None,redoc_url=None,openapi_url=None)
+app=FastAPI(title='Mihomo Manager',version='1.0.1',lifespan=lifespan,docs_url=None,redoc_url=None,openapi_url=None)
 app.mount('/static',StaticFiles(directory=Path(__file__).parent/'static'),name='static')
 @app.exception_handler(sqlite3.IntegrityError)
 async def integrity(request,exc): return JSONResponse({'detail':'Duplicate entry or item is in use'},409)
@@ -346,7 +346,7 @@ async def integrity(request,exc): return JSONResponse({'detail':'Duplicate entry
 async def browser_auth_error(request,exc):
     if request.scope['path'].startswith('/auth/oidc/') and 'text/html' in request.headers.get('accept',''):
         detail=escape(str(exc.detail))
-        return HTMLResponse('<!doctype html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Ошибка SSO · Mihomo Manager</title><link rel="stylesheet" href="/static/style.css?v=1.0.0"></head><body class="auth-guest"><div class="login-shell"><section class="login-card"><div class="login-brand"><span class="logo">M</span><strong>Mihomo Manager</strong></div><h1>Не удалось войти</h1><p class="login-error">'+detail+'</p><p class="login-intro">Вернитесь на страницу входа и повторите авторизацию. При необходимости используйте локального администратора.</p><a class="login-sso" href="/">Вернуться к входу</a></section></div></body></html>',status_code=exc.status_code)
+        return HTMLResponse('<!doctype html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Ошибка SSO · Mihomo Manager</title><link rel="stylesheet" href="/static/style.css?v=1.0.1"></head><body class="auth-guest"><div class="login-shell"><section class="login-card"><div class="login-brand"><span class="logo">M</span><strong>Mihomo Manager</strong></div><h1>Не удалось войти</h1><p class="login-error">'+detail+'</p><p class="login-intro">Вернитесь на страницу входа и повторите авторизацию. При необходимости используйте локального администратора.</p><a class="login-sso" href="/">Вернуться к входу</a></section></div></body></html>',status_code=exc.status_code)
     return await http_exception_handler(request,exc)
 @app.get('/')
 def index(): return FileResponse(Path(__file__).parent/'static/index.html')

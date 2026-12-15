@@ -1,7 +1,7 @@
 ARG MIHOMO_IMAGE=metacubex/mihomo:v1.19.33
 FROM ${MIHOMO_IMAGE} AS compiler
 FROM python:3.12-slim
-LABEL org.opencontainers.image.title="Mihomo Manager" org.opencontainers.image.version="1.0.0"
+LABEL org.opencontainers.image.title="Mihomo Manager" org.opencontainers.image.version="1.0.1"
 ENV PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1
 WORKDIR /app
 COPY --from=compiler /mihomo /usr/local/bin/mihomo
